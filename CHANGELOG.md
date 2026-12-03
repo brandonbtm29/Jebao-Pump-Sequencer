@@ -4,6 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [2.15.0] - 2026-12-03
+
 ### Added
 - **Staccato in the Manual tab.** Tick *Staccato* under the amount to dispense in bursts with the motor off
   between them, as a Staccato step does in a sequence: set the burst (mL, or seconds in Time mode) and the
@@ -387,7 +389,8 @@ The working app before tracked releases.
 - Settings Folder option, so your login and pump settings can live in a synced folder and stay the same on every computer.
 - Double-click launchers for Windows and macOS.
 
-[Unreleased]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.14.1...HEAD
+[Unreleased]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.0...HEAD
+[2.15.0]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.14.1...v2.15.0
 [2.14.1]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.14.0...v2.14.1
 [2.14.0]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.13.1...v2.14.0
 [2.13.1]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.13.0...v2.13.1
