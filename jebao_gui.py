@@ -956,7 +956,7 @@ class JebaoPumpGUI(QMainWindow):
         # The clock lives in the status bar (see _build_status_bar).
         self.lbl_clock = QLabel()
 
-        # --- Top bar: connection, Refresh, Settings ---
+        # --- Top bar: connection, Emergency Stop, Refresh, Settings ---
         top = QHBoxLayout()
         title = QLabel("Jebao Pump Sequencer")
         title.setStyleSheet("font-size: 15px; font-weight: 600;")
@@ -965,6 +965,17 @@ class JebaoPumpGUI(QMainWindow):
         self.status_indicator = QLabel()
         self.set_status_color(self.status_indicator, False)
         top.addWidget(self.status_indicator)
+        # Emergency Stop sits in the top bar, next to Refresh and Settings, on every tab
+        self.btn_estop = QPushButton("🚨 EMERGENCY STOP ALL PUMPS")
+        self.btn_estop.setToolTip("Turn every head of every pump off now, and stop any sequence or dose.")
+        self.btn_estop.setStyleSheet(
+            "QPushButton { background-color: darkred; color: white; font-weight: bold; font-size: 14px;"
+            " padding: 6px 16px; border: 1px solid #FF6B6B; border-radius: 4px; }"
+            "QPushButton:hover { background-color: #A30000; }"
+            "QPushButton:pressed { background-color: #600000; }"
+        )
+        self.btn_estop.clicked.connect(self.emergency_stop_all)
+        top.addWidget(self.btn_estop)
         self.btn_refresh = QPushButton("Refresh")
         self.btn_refresh.setToolTip("Log in again and reload the pumps on your account.")
         self.btn_refresh.clicked.connect(lambda: asyncio.create_task(self.login_and_fetch()))
@@ -1071,14 +1082,6 @@ class JebaoPumpGUI(QMainWindow):
         self.log_text.textChanged.connect(self._show_last_log_line)
         if self.config.data.get("ui", {}).get("log_collapsed"):
             self.set_log_collapsed(True)
-
-        # Emergency Stop spanning all
-        self.btn_estop = QPushButton("🚨 EMERGENCY STOP ALL PUMPS 🚨")
-        self.btn_estop.setStyleSheet(
-            "background-color: darkred; color: white; font-weight: bold; font-size: 16px; padding: 15px;"
-        )
-        self.btn_estop.clicked.connect(self.emergency_stop_all)
-        main_layout.addWidget(self.btn_estop)
 
         gui_handler = GUILogHandler(self.log_text)
         gui_handler.setFormatter(logging.Formatter("%(message)s"))

@@ -4,6 +4,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+- **Emergency Stop is in the top bar**, next to Refresh and Settings, instead of at the bottom of the window.
+
 ## [2.14.1] - 2026-11-27
 
 ### Fixed

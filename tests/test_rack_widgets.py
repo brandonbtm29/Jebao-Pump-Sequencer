@@ -304,3 +304,11 @@ def test_a_heads_own_limit_applies_with_the_default_off(bench):
     assert tab.limit_combos[0].itemText(0) == "Default (off)"
     assert tab.limit_combos[2].currentText() == "At most 20 min"
     assert "applies even when the default is off" in tab.lbl_limits.text()
+
+
+def test_emergency_stop_is_in_the_top_bar(bench):
+    window, _ = bench
+    top = window.centralWidget().layout().itemAt(0).layout()
+    at = top.indexOf(window.btn_estop)
+    assert at >= 0 and top.indexOf(window.btn_refresh) == at + 1
+    assert top.indexOf(window.btn_settings) == at + 2
