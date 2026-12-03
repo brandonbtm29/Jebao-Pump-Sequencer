@@ -4,6 +4,14 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+- **Staccato in the Manual tab.** Tick *Staccato* under the amount to dispense in bursts with the motor off
+  between them, as a Staccato step does in a sequence: set the burst (mL, or seconds in Time mode) and the
+  pause. Each head pumps its bursts at its own rate; the last burst takes what's left over. A head between
+  bursts shows *Next burst in m:ss* on its tile and keeps its channel for its next burst. Pause stops its
+  clock, and Cancel or Emergency Stop ends the dose there. The panel shows how many bursts and how long each
+  head takes from start to finish; more than 5,000 bursts are refused.
+
 ### Changed
 - **Emergency Stop is in the top bar**, next to Refresh and Settings, instead of at the bottom of the window.
 

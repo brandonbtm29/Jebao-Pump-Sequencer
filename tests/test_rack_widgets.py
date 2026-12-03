@@ -306,6 +306,53 @@ def test_a_heads_own_limit_applies_with_the_default_off(bench):
     assert "applies even when the default is off" in tab.lbl_limits.text()
 
 
+def test_staccato_option_in_the_dispense_panel(bench, monkeypatch):
+    window, _ = bench
+    calls = []
+    monkeypatch.setattr(
+        window, "dispense", lambda heads, value, unit, **kw: calls.append((heads, value, unit, kw)) or []
+    )
+    monkeypatch.setattr(window, "channel_problems", lambda heads: [])
+    monkeypatch.setitem(window.config.data, "ui", {})  # this test's own panel settings
+    tab = window.manual_tab
+    try:
+        tab.chk_staccato.setChecked(False)
+        assert tab.staccato_row.isHidden() and tab.staccato() is None
+        tab.clear_selection()
+        tile(window, "D1", 2).click()
+        tab.rb_volume.setChecked(True)
+        tab.spin_amount.setValue(5)
+        tab.chk_staccato.setChecked(True)
+        assert not tab.staccato_row.isHidden()
+        assert tab.spin_burst.suffix() == " mL" and tab.spin_burst.value() == 1.0  # the defaults
+        tab.spin_burst.setValue(2)
+        tab.spin_gap.setValue(30)
+        assert "3 bursts of up to 2 mL, 30 s apart" in tab.lbl_estimate.text()
+        assert "3:30 per head" in tab.lbl_estimate.text()  # 2 mL/min: 2:30 of pumping + two 30 s pauses
+        assert tab.btn_dispense.text() == "Dispense in bursts on 1 head"
+        tab.btn_dispense.click()
+        assert calls[-1] == ([("D1", 2)], 5, "volume", {"burst": 2, "gap": 30})
+
+        tab.rb_time.setChecked(True)  # each unit keeps its own burst size
+        assert tab.spin_burst.suffix() == " s" and tab.spin_burst.value() == 5.0
+        tab.rb_volume.setChecked(True)
+        assert tab.spin_burst.value() == 2
+
+        tab.spin_burst.setValue(0.01)
+        tab.spin_amount.setValue(100000)  # 10 million bursts
+        assert "too many" in tab.lbl_estimate.text() and not tab.btn_dispense.isEnabled()
+    finally:
+        tab.chk_staccato.setChecked(False)
+    assert tab.btn_dispense.isEnabled() and tab.btn_dispense.text() == "Dispense on 1 head"
+
+
+def test_a_head_between_bursts_shows_on_its_tile(bench):
+    window, _ = bench
+    t = tile(window, "D1", 1)
+    t.show_state("Head", "2.0 mL/min", False, True, ("between", 0.5, 7))
+    assert t.lbl_status.text() == "Next burst in 0:07"
+
+
 def test_emergency_stop_is_in_the_top_bar(bench):
     window, _ = bench
     top = window.centralWidget().layout().itemAt(0).layout()

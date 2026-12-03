@@ -822,7 +822,9 @@ class CalibrationTab(QWidget):
             problems.append("The balance isn't sending readings yet.")
         if host.current_running_sequence or host.sequence_queue:
             problems.append("A sequence is running or queued. Calibrate when no sequence is running.")
-        busy = [host.head_label(*h) for h in heads if h in host.head_runs]
+        busy = [
+            host.head_label(*h) for h in heads if h in host.head_runs or h in getattr(host, "head_gaps", {})
+        ]
         if busy:
             problems.append("These heads are running right now: " + ", ".join(busy))
         offline = sorted({host.get_device_name(d) for d, _ in heads if not pump_online(host, d)})

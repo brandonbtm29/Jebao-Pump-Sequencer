@@ -362,6 +362,38 @@ def pump_pattern(step, rate):
     return out
 
 
+def burst_pattern(total, burst, gap, seconds_of):
+    """A manual staccato dose: bursts of ``burst`` with ``gap`` seconds off between them,
+    adding up to ``total`` (``burst`` and ``total`` in the same unit, mL or s).
+    ``seconds_of`` turns an amount into motor seconds. A last, smaller burst takes what's
+    left over. [("pump", s), ("gap", s), ...], never ending on a gap; [] for nothing."""
+    total, burst = float(total), float(burst)
+    if total <= 0.01:
+        return []
+    if burst <= 0 or burst >= total:
+        return [("pump", seconds_of(total))]
+    n = int(total // burst)
+    rest = total - n * burst
+    sizes = [burst] * n + ([rest] if rest > 0.01 else [])
+    out = []
+    for i, size in enumerate(sizes):
+        if i:
+            out.append(("gap", float(gap)))
+        out.append(("pump", seconds_of(size)))
+    return out
+
+
+def burst_total(total, burst):
+    """How many bursts ``burst_pattern`` makes (1 for a plain dose)."""
+    total, burst = float(total), float(burst)
+    if burst <= 0 or burst >= total:
+        return 1
+    if total / burst > 10 * MAX_BURSTS:
+        return int(min(total / burst, 1e12))
+    n = int(total // burst)
+    return n + (1 if total - n * burst > 0.01 else 0)
+
+
 def burst_count(step):
     if step["kind"] != "staccato" or step["burst"] <= 0:
         return 1

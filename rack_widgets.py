@@ -6,8 +6,9 @@ and the motor runs. The host provides:
 - ``config`` (ConfigManager), ``cloud_devices`` (list of dicts from the cloud)
 - ``get_device_name(did)``, ``rack_layout()``, ``save_rack_layout(layout)``
 - ``run_state(did, ch)`` -> None or (state, progress, seconds_left)
-- ``dispense(heads, value, unit)``, ``pause_heads(heads)``, ``resume_heads(heads)``,
-  ``cancel_heads(heads)``
+- ``dispense(heads, value, unit, burst=None, gap=0.0)`` (with ``burst``: staccato),
+  ``dispense_pattern(did, ch, value, unit, burst, gap)``, ``pause_heads(heads)``,
+  ``resume_heads(heads)``, ``cancel_heads(heads)``
 - ``names_changed()`` (pump or head names were edited)
 - ``current_running_sequence`` and ``sequence_queue``
 """
@@ -44,6 +45,7 @@ from PyQt6.QtWidgets import (
 )
 
 import rack
+import sequence
 
 MIME_DID = "application/x-jebao-pump"
 LIMIT_CHOICES = (5, 10, 15, 20, 25, 30, 40, 45, 50)  # per-head on-time limits offered (minutes)
@@ -56,6 +58,7 @@ COLORS = {
     "running": "#2FB36D",
     "paused": "#E0A33A",
     "cooling": "#4FA3D1",
+    "between": "#9B87F5",  # a manual staccato dose, motor off until its next burst
     "idle": "#6B7079",
     "offline": "#6B7079",
     "selected": "#4C8DFF",
@@ -156,6 +159,8 @@ class HeadTile(QPushButton):
             color = COLORS[state]
             if state == "cooling":
                 text = f"Resting (on-time limit) · back in {fmt_seconds(left)}"
+            elif state == "between":
+                text = f"Next burst in {fmt_seconds(left)}"
             else:
                 text = f"{'Running' if state == 'running' else 'Paused'} · {fmt_seconds(left)} left"
         shown = (
@@ -179,7 +184,7 @@ class HeadTile(QPushButton):
         self.bar.setValue(int((run[1] if run else 0) * 1000))
         self.bar.setStyleSheet(
             "QProgressBar { border: none; background: rgba(128,128,128,0.25); border-radius: 2px; }"
-            f"QProgressBar::chunk {{ background: {COLORS.get(state, COLORS['running']) if state in ('paused', 'cooling') else COLORS['running']}; }}"
+            f"QProgressBar::chunk {{ background: {COLORS.get(state, COLORS['running']) if state in ('paused', 'cooling', 'between') else COLORS['running']}; }}"
         )
         border = COLORS["selected"] if self.isChecked() else ("#8A8F98" if state != "offline" else "#55595F")
         width = 2 if self.isChecked() else 1
@@ -492,6 +497,38 @@ class ManualTab(QWidget):
         self.spin_amount.setValue(float(ui.get("dispense_amount", 10.0)))
         self.spin_amount.valueChanged.connect(self._amount_changed)
         form.addWidget(self.spin_amount)
+
+        # Staccato: the dose goes in bursts, with the motor off for a while between them
+        self.chk_staccato = QCheckBox("Staccato: in bursts, with pauses between")
+        self.chk_staccato.setToolTip(
+            "Dispense in bursts with the motor off between them (like a Staccato step in the "
+            "Sequencer). Burst follows Volume or Time above."
+        )
+        self.chk_staccato.setChecked(bool(ui.get("dispense_staccato", False)))
+        self.chk_staccato.toggled.connect(self._staccato_changed)
+        form.addWidget(self.chk_staccato)
+        self.staccato_row = QWidget()
+        srow = QHBoxLayout(self.staccato_row)
+        srow.setContentsMargins(0, 0, 0, 0)
+        srow.addWidget(QLabel("Burst"))
+        self.spin_burst = QDoubleSpinBox()
+        self.spin_burst.setRange(0.01, 100000.0)
+        self.spin_burst.setDecimals(2)
+        self.spin_burst.setToolTip("How much each burst pumps (mL, or seconds of motor time).")
+        self.spin_burst.valueChanged.connect(self._burst_changed)
+        srow.addWidget(self.spin_burst, 1)
+        srow.addWidget(QLabel("Pause"))
+        self.spin_gap = QDoubleSpinBox()
+        self.spin_gap.setRange(0.0, 86400.0)
+        self.spin_gap.setDecimals(1)
+        self.spin_gap.setSuffix(" s")
+        self.spin_gap.setToolTip("How long the motor stays off between two bursts.")
+        self.spin_gap.setValue(float(ui.get("dispense_gap", 10.0)))
+        self.spin_gap.valueChanged.connect(self._gap_changed)
+        srow.addWidget(self.spin_gap, 1)
+        form.addWidget(self.staccato_row)
+        self._load_burst()
+
         self.lbl_estimate = QLabel()
         self.lbl_estimate.setWordWrap(True)
         self.lbl_estimate.setStyleSheet("color: grey;")
@@ -531,14 +568,46 @@ class ManualTab(QWidget):
     def _mode_changed(self):
         self.host.config.data.setdefault("ui", {})["dispense_unit"] = self.unit()
         self.host.config.save()
+        self._load_burst()
         self._update_panel()
 
     def _amount_changed(self, value):
         self.host.config.data.setdefault("ui", {})["dispense_amount"] = value
         self._update_panel()
 
+    # Each unit keeps its own burst size: 1 mL and 5 s mean quite different things.
+    _BURST_KEYS = {"volume": ("dispense_burst_ml", 1.0), "time": ("dispense_burst_s", 5.0)}
+
+    def _load_burst(self):
+        key, default = self._BURST_KEYS[self.unit()]
+        self.spin_burst.blockSignals(True)
+        self.spin_burst.setSuffix(" mL" if self.unit() == "volume" else " s")
+        self.spin_burst.setValue(float(self.host.config.data.get("ui", {}).get(key, default)))
+        self.spin_burst.blockSignals(False)
+        self.staccato_row.setVisible(self.chk_staccato.isChecked())
+
+    def _staccato_changed(self, on):
+        self.host.config.data.setdefault("ui", {})["dispense_staccato"] = bool(on)
+        self.host.config.save()
+        self.staccato_row.setVisible(on)
+        self._update_panel()
+
+    def _burst_changed(self, value):
+        self.host.config.data.setdefault("ui", {})[self._BURST_KEYS[self.unit()][0]] = value
+        self._update_panel()
+
+    def _gap_changed(self, value):
+        self.host.config.data.setdefault("ui", {})["dispense_gap"] = value
+        self._update_panel()
+
     def unit(self):
         return "time" if self.rb_time.isChecked() else "volume"
+
+    def staccato(self):
+        """(burst, pause s) when Staccato is ticked, else None. Burst is in the unit chosen."""
+        if not self.chk_staccato.isChecked():
+            return None
+        return self.spin_burst.value(), self.spin_gap.value()
 
     # --- actions ---
 
@@ -558,7 +627,34 @@ class ManualTab(QWidget):
             )
             return
         self.host.config.save()
-        self.host.dispense(heads, self.spin_amount.value(), self.unit())
+        stacc = self.staccato()
+        if stacc:
+            self.host.dispense(heads, self.spin_amount.value(), self.unit(), burst=stacc[0], gap=stacc[1])
+        else:
+            self.host.dispense(heads, self.spin_amount.value(), self.unit())
+
+    def _staccato_estimate(self, heads, value, burst, gap):
+        """(text, can dispense) for a staccato dose of ``value`` in bursts of ``burst``."""
+        u = "mL" if self.unit() == "volume" else "s"
+        n = sequence.burst_total(value, burst)
+        if n > sequence.MAX_BURSTS:
+            return (f"{n} bursts is too many (at most {sequence.MAX_BURSTS}): make the bursts bigger.", False)
+        if n == 1:
+            return ("The burst is as big as the whole dose, so it goes in one go.", True)
+        text = f"{n} bursts of up to {burst:g} {u}, {gap:g} s apart."
+        totals = []
+        pattern_of = getattr(self.host, "dispense_pattern", None)
+        for d, c in heads if pattern_of else ():
+            try:
+                totals.append(sum(s for _kind, s in pattern_of(d, c, value, self.unit(), burst, gap)))
+            except ValueError:
+                continue
+        if totals:
+            lo, hi = fmt_seconds(min(totals)), fmt_seconds(max(totals))
+            text += (
+                f" Start to finish: {lo} per head." if lo == hi else f" Start to finish: {lo}–{hi} per head."
+            )
+        return (text, True)
 
     def _update_panel(self):
         host = self.host
@@ -589,12 +685,18 @@ class ManualTab(QWidget):
                 if secs
                 else ""
             )
-        if n:
+        stacc = self.staccato()
+        ok = True
+        if stacc:
+            extra, ok = self._staccato_estimate(heads, value, *stacc)
+            est = f"{est} {extra}".strip() if ok else extra
+        if n and ok:
             est += " All start together."
         self.lbl_estimate.setText(est)
-        self.btn_dispense.setEnabled(n > 0)
+        self.btn_dispense.setEnabled(n > 0 and ok)
+        how = "Dispense in bursts on" if stacc else "Dispense on"
         self.btn_dispense.setText(
-            f"Dispense on {n} head{'s' if n != 1 else ''}" if n else "Select heads to dispense"
+            f"{how} {n} head{'s' if n != 1 else ''}" if n else "Select heads to dispense"
         )
         running = [h for h in heads if host.run_state(*h)]
         self.btn_pause.setEnabled(bool(running))

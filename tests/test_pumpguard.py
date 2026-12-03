@@ -502,6 +502,27 @@ def test_emergency_stop_cancels_manual_doses_and_holds_on(pumps, qt_loop):
     window.guard.hold_until = 0
 
 
+def test_emergency_stop_between_staccato_bursts_ends_the_dose(pumps, qt_loop):
+    window, sent, _state = pumps
+    _, loop = qt_loop
+
+    async def go():
+        tasks = window.dispense([("A", 2)], 0.3, "time", burst=0.1, gap=5.0)
+        for _ in range(150):  # until the first burst is done and the head waits for its next one
+            if (window.run_state("A", 2) or ("",))[0] == "between":
+                break
+            await asyncio.sleep(0.02)
+        assert window.run_state("A", 2)[0] == "between"
+        await window.emergency_stop_all()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    loop.run_until_complete(go())
+    assert window.head_gaps == {} and window.head_runs == {} and not window._dose_tasks
+    assert sent.count(("A", {"channe2": True})) == 1  # no second burst
+    assert sent[-1][1].get("channe2") is False
+    window.guard.hold_until = 0
+
+
 def test_dose_fails_loudly_if_the_pump_wont_turn_on(pumps, qt_loop, monkeypatch):
     window, sent, state = pumps
     _, loop = qt_loop
