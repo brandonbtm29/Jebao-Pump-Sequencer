@@ -417,14 +417,23 @@ def test_log_retention_is_a_setting(window, monkeypatch):
     assert window.config.data["log_keep_days"] == 45 and pruned == [45]
 
 
-def test_pump_safety_says_what_the_limit_means(window):
-    dlg = jebao_gui.SettingsDialog(window.secrets, window.config, window)
-    dlg.spin_limit_window.setValue(35)
-    dlg.spin_limit_on.setValue(30)
-    assert dlg.lbl_limit_pattern.text().startswith("A head that pumps nonstop runs 30 min, then rests 10 min")
-    dlg.spin_limit_window.setValue(60)
-    assert "runs 30 min, then rests 35 min" in dlg.lbl_limit_pattern.text()
-    dlg.reject()
+def test_settings_shows_the_run_limits_and_leaves_them_alone(window):
+    kept = window.config.data.get("guard")
+    guard = {"enabled": False, "on_min": 30, "window_min": 35, "one_per_channel": True}
+    window.config.data["guard"] = dict(guard)
+    try:
+        dlg = jebao_gui.SettingsDialog(window.secrets, window.config, window)
+        assert dlg.lbl_limits.text().startswith("Default: no limit.")
+        assert dlg.btn_limits.text() == "Pump safety limits…"
+        dlg.chk_one_per_channel.setChecked(False)
+        dlg.accept()
+        assert window.config.data["guard"] == {**guard, "one_per_channel": False}  # only that one changed
+    finally:  # accept() saved the file, which later tests' windows read
+        if kept is None:
+            window.config.data.pop("guard", None)
+        else:
+            window.config.data["guard"] = kept
+        window.config.save()
 
 
 # --- quick wins: approvals banner, sorting, no Restart button, clock --------------------------

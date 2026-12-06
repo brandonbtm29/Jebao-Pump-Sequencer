@@ -3,6 +3,8 @@
 import pytest
 
 import jebao_gui
+import pump_safety
+import pumpguard
 import rack
 
 
@@ -292,18 +294,102 @@ def test_jebao_app_name_is_shown_next_to_your_own(bench):
     assert any(r["name"] == "EtOH pump (Jebao app: JP 1)" for r in rows)
 
 
-def test_a_heads_own_limit_applies_with_the_default_off(bench):
+@pytest.fixture
+def limits(window):
+    """Run limits are in the shared test settings: put them back afterwards."""
+    guard = dict(window.config.data.get("guard", {}))
+    pumps = {
+        f"D{n}": {k: window.config.get_pump(f"D{n}").get(k) for k in ("limits", "rest_min")}
+        for n in range(1, 6)
+    }
+    yield
+    window.config.data["guard"] = guard
+    for did, kept in pumps.items():
+        pump = window.config.get_pump(did)
+        for k, v in kept.items():
+            if v is None:
+                pump.pop(k, None)
+            else:
+                pump[k] = v
+    window.config.save()  # the window's OK saved the file, which later tests' windows read
+
+
+def test_a_pumps_own_limit_applies_with_the_default_off(bench, limits):
     window, _ = bench
     window.config.data["guard"] = {"enabled": False, "on_min": 30, "window_min": 60}
-    window.config.get_pump("D2")["limits"] = [None, None, 20, None]
-    assert not window.head_limit(("D2", 1)).enabled  # the default: off
-    own = window.head_limit(("D2", 3))
-    assert own.enabled and own.on_s == 20 * 60 and own.window_s == 60 * 60
+    pump_safety.set_pump(window.config, "D2", pump_safety.OWN, 30, 10)
+    assert not window.head_limit(("D1", 1)).enabled  # the default: off
+    for ch in range(1, 5):
+        own = window.head_limit(("D2", ch))
+        assert own.enabled and own.on_s == 30 * 60 and own.text() == "30 min on, then 10 min rest"
+    assert window.config.get_pump("D2")["limits"] == [30, 30, 30, 30]  # what 2.15.1 reads too
     tab = window.rack_tab
     tab.slot_clicked(next(s for s in tab.slots if s.did == "D2"))
-    assert tab.limit_combos[0].itemText(0) == "Default (off)"
-    assert tab.limit_combos[2].currentText() == "At most 20 min"
-    assert "applies even when the default is off" in tab.lbl_limits.text()
+    assert tab.lbl_pump_limit.text() == "<b>Run limit:</b> Runs at most 30 min, then rests 10 min."
+    assert tab.btn_pump_limit.isEnabled()
+    tab.slot_clicked(next(s for s in tab.slots if s.did == "D1"))
+    assert "Default (no limit): it can run nonstop." in tab.lbl_pump_limit.text()
+
+
+def test_limited_pumps_wear_a_badge_in_the_manual_tab(bench, limits):
+    window, _ = bench
+    window.config.data["guard"] = {"enabled": False, "on_min": 30, "window_min": 60}
+    pump_safety.set_pump(window.config, "D3", pump_safety.OWN, 30, 10)
+    cards = {c.did: c for c in window.manual_tab.cards}
+    for card in cards.values():
+        card.refresh()
+    assert cards["D3"].badge.text() == "⏱ 30 on · 10 rest" and not cards["D3"].badge.isHidden()
+    assert "30 min on, then 10 min rest" in cards["D3"].badge.toolTip()
+    assert cards["D1"].badge.isHidden()
+    window.config.get_pump("D3")["limits"] = [30, None, None, None]  # set per head before 2.15.2
+    cards["D3"].refresh()
+    assert cards["D3"].badge.text() == "⏱ some heads limited"
+
+
+def test_the_pump_safety_window_sets_each_pump(bench, limits):
+    window, _ = bench
+    window.config.data["guard"] = {"enabled": True, "on_min": 30, "window_min": 60, "one_per_channel": False}
+    window.config.get_pump("D5")["limits"] = [None, None, 20, None]  # one head, set in the Rack tab before
+    window.config.get_pump("D5").pop("rest_min", None)
+    dlg = pump_safety.PumpSafetyDialog(window, window, focus="D4")
+    assert dlg.chk_default.isChecked() and dlg.default_run.value() == 30 and dlg.default_rest.value() == 35
+    combo, run, rest = dlg.rows["D5"]
+    assert combo.currentData() == pump_safety.OWN and run.value() == 20  # mixed: its limited head speaks
+    assert rest.value() == 43 and "set apart" in combo.toolTip()  # 20 in any 60, as before (43.3)
+    assert combo.itemText(0) == "Default (30 on · 35 rest)"
+    dlg.chk_default.setChecked(False)
+    assert combo.itemText(0) == "Default (no limit)" and not dlg.default_run.isEnabled()
+
+    four, run4, rest4 = dlg.rows["D4"]
+    four.setCurrentIndex(four.findData(pump_safety.OWN))
+    assert run4.isEnabled() and run4.value() == 30 and rest4.value() == 10  # a new limit starts at 30 / 10
+    run4.setValue(60)
+    assert rest4.minimum() == 10  # a rest is at least a sixth of the run
+    run4.setValue(30)
+    two = dlg.rows["D2"][0]
+    two.setCurrentIndex(two.findData(pump_safety.OFF))
+    dlg.accept()
+
+    cfg = window.config
+    assert cfg.data["guard"]["enabled"] is False and cfg.data["guard"]["one_per_channel"] is False
+    assert cfg.get_pump("D4")["limits"] == [30] * 4 and cfg.get_pump("D4")["rest_min"] == 10
+    assert cfg.get_pump("D5")["limits"] == [20] * 4 and cfg.get_pump("D5")["rest_min"] == 43  # all four now
+    assert cfg.get_pump("D2")["limits"] == ["off"] * 4 and "rest_min" not in cfg.get_pump("D2")
+    assert cfg.get_pump("D1")["limits"] == [None] * 4
+    assert pumpguard.nonstop_rest_s(window.head_limit(("D4", 2))) == pytest.approx(10 * 60)
+    text = pump_safety.overview(cfg, ["D1", "D2", "D4", "D5"], window.get_device_name)
+    assert text.startswith("Default: no limit. ")
+    assert "30 min on, then 10 min rest." in text and "20 min on, then 43 min rest." in text
+
+
+def test_run_and_rest_map_onto_the_on_time_budget():
+    for run, rest in ((30, 10), (30, 5), (10, 2), (90, 30), (5, 1)):
+        limit = pumpguard.Limit(run * 60, pumpguard.window_for(run * 60, rest * 60))
+        assert pumpguard.nonstop_rest_s(limit) == pytest.approx(rest * 60)
+    assert pumpguard.window_for(30 * 60, 2 * 60) == 30 * 60  # too short a rest: the shortest it can be
+    assert pumpguard.min_rest_s(30 * 60) == 5 * 60 and pumpguard.min_rest_s(3 * 60) == 60
+    assert pumpguard.Limit(30 * 60, 60 * 60).short() == "30 on · 35 rest"
+    assert pumpguard.Limit(enabled=False).text() == "no limit"
 
 
 def test_staccato_option_in_the_dispense_panel(bench, monkeypatch):

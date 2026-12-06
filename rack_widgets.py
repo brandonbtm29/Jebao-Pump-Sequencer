@@ -6,6 +6,7 @@ and the motor runs. The host provides:
 - ``config`` (ConfigManager), ``cloud_devices`` (list of dicts from the cloud)
 - ``get_device_name(did)``, ``rack_layout()``, ``save_rack_layout(layout)``
 - ``run_state(did, ch)`` -> None or (state, progress, seconds_left)
+- ``head_limit(key)`` (a pumpguard.Limit, for the badges), ``open_pump_safety(parent, focus)``
 - ``dispense(heads, value, unit, burst=None, gap=0.0)`` (with ``burst``: staccato),
   ``dispense_pattern(did, ch, value, unit, burst, gap)``, ``pause_heads(heads)``,
   ``resume_heads(heads)``, ``cancel_heads(heads)``
@@ -22,7 +23,6 @@ from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
-    QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
@@ -44,11 +44,11 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+import pump_safety
 import rack
 import sequence
 
 MIME_DID = "application/x-jebao-pump"
-LIMIT_CHOICES = (5, 10, 15, 20, 25, 30, 40, 45, 50)  # per-head on-time limits offered (minutes)
 TILE_SIZES = {
     "S": {"height": 62, "name_px": 12, "small_px": 10},
     "M": {"height": 82, "name_px": 13, "small_px": 11},
@@ -216,6 +216,11 @@ class PumpCard(QFrame):
         self.lbl.setStyleSheet("font-weight: 600;")
         self.note = QLabel()
         self.note.setStyleSheet("color: grey;")
+        self.badge = QLabel()  # its run limit, e.g. "⏱ 30 on · 10 rest" (none: hidden)
+        self.badge.setStyleSheet(
+            f"color: {COLORS['cooling']}; border: 1px solid {COLORS['cooling']}; border-radius: 8px; padding: 0 6px;"
+        )
+        self.badge.hide()
         btn_all = QPushButton("All 4")
         btn_all.setToolTip("Select or clear all four heads of this pump.")
         btn_all.clicked.connect(lambda: tab.toggle_pump(did))
@@ -223,6 +228,7 @@ class PumpCard(QFrame):
         head.addWidget(self.lbl)
         head.addWidget(self.note)
         head.addStretch(1)
+        head.addWidget(self.badge)
         head.addWidget(btn_all)
         lay.addLayout(head)
         grid = QGridLayout()
@@ -247,6 +253,7 @@ class PumpCard(QFrame):
         if not online:
             notes.append("offline: check its Wi-Fi")
         self.note.setText(" · ".join(notes))
+        self.show_limit()
         pump = host.config.get_pump(self.did)
         status_for = self.tab.status_for
         for tile in self.tiles:
@@ -259,6 +266,28 @@ class PumpCard(QFrame):
                 host.run_state(self.did, tile.ch),
                 status_for(self.did, tile.ch) if status_for else None,
             )
+
+    def show_limit(self):
+        """The badge: this pump's run limit, if it has one (cheap: refreshed with the card)."""
+        limit_of = getattr(self.tab.host, "head_limit", None)
+        limits = [limit_of((self.did, ch)) for ch in range(1, 5)] if limit_of else []
+        on = [x for x in limits if x.enabled]
+        if not on:
+            self.badge.hide()
+            return
+        texts = {x.short() for x in on}
+        same = len(texts) == 1 and len(on) == 4
+        self.badge.setText("⏱ " + (texts.pop() if same else "some heads limited"))
+        self.badge.setToolTip(
+            "Run limit: "
+            + (
+                "; ".join(f"CH{ch}: {x.text()}" for ch, x in enumerate(limits, 1))
+                if not same
+                else on[0].text()
+            )
+            + ". The full volume still goes in, just later. Change it in Settings → Pump safety."
+        )
+        self.badge.show()
 
 
 class HeadGrid(QWidget):
@@ -914,10 +943,10 @@ class RackTab(QWidget):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         body.addWidget(self.scroll, 1)
 
-        names = QGroupBox("Names")
+        names = QGroupBox("Names and run limit")
         names.setFixedWidth(300)
         nl = QVBoxLayout(names)
-        self.lbl_current = QLabel("Click a pump to name it and its heads.")
+        self.lbl_current = QLabel("Click a pump to name it and its heads, and to see its run limit.")
         self.lbl_current.setWordWrap(True)
         nl.addWidget(self.lbl_current)
         form = QFormLayout()
@@ -926,7 +955,6 @@ class RackTab(QWidget):
         form.addRow("Pump name:", self.edit_pump)
         self.edit_heads = []
         self.head_labels = []  # "CH5:" for a pump in Stack B (set in _load_names)
-        self.limit_combos = []
         for ch in range(1, 5):
             e = QLineEdit()
             e.setPlaceholderText("e.g. Water → Col 3")
@@ -935,24 +963,18 @@ class RackTab(QWidget):
             self.head_labels.append(row_label)
             form.addRow(row_label, e)
             self.edit_heads.append(e)
-            combo = QComboBox()
-            combo.addItem("Default on-time limit", None)
-            combo.addItem("No limit", "off")
-            for m in LIMIT_CHOICES:
-                combo.addItem(f"At most {m} min", m)
-            combo.setToolTip(
-                "How long this head may run in any window (the window and the default are in "
-                "Settings → Pump safety). A head's own limit applies even when the default is "
-                "turned off. A dose that reaches it rests, then carries on."
-            )
-            combo.currentIndexChanged.connect(lambda _i, ch=ch: self._save_limit(ch))
-            form.addRow("", combo)
-            self.limit_combos.append(combo)
         nl.addLayout(form)
-        self.lbl_limits = QLabel()
-        self.lbl_limits.setWordWrap(True)
-        self.lbl_limits.setStyleSheet("color: grey;")
-        nl.addWidget(self.lbl_limits)
+        # The pump's run limit (how long it may run before it rests); set in its own window.
+        self.lbl_pump_limit = QLabel()
+        self.lbl_pump_limit.setWordWrap(True)
+        nl.addWidget(self.lbl_pump_limit)
+        self.btn_pump_limit = QPushButton("Pump safety limits…")
+        self.btn_pump_limit.setToolTip(
+            "How long each pump may run before it rests (e.g. 30 min on, then 10 min rest), or no "
+            "limit: one list of every pump (also in Settings → Pump safety)."
+        )
+        self.btn_pump_limit.clicked.connect(self._open_limits)
+        nl.addWidget(self.btn_pump_limit)
         tip = QLabel(
             "Head names show on the Manual tiles and in the log. Leave a name empty to use the default."
         )
@@ -1092,27 +1114,33 @@ class RackTab(QWidget):
     # --- names ---
 
     def _set_names_enabled(self, on):
-        for e in [self.edit_pump, *self.edit_heads, *getattr(self, "limit_combos", [])]:
+        for e in [self.edit_pump, *self.edit_heads]:
             e.setEnabled(on)
 
-    def _save_limit(self, ch):
+    def show_limit(self):
+        """The selected pump's run limit, in words (pump_safety.describe)."""
         did = self.current
-        if not did or getattr(self, "_loading", False):
+        if not did:
+            self.lbl_pump_limit.setText("")
             return
-        pump = self.host.config.get_pump(did)
-        limits = (list(pump.get("limits") or []) + [None] * 4)[:4]
-        limits[ch - 1] = self.limit_combos[ch - 1].currentData()
-        pump["limits"] = limits
-        self.host.config.save()
+        self.lbl_pump_limit.setText(
+            "<b>Run limit:</b> " + html.escape(pump_safety.describe(self.host.config, did))
+        )
+
+    def _open_limits(self):
+        self._save_names()  # anything typed in the boxes first
+        if hasattr(self.host, "open_pump_safety"):
+            self.host.open_pump_safety(self.window(), focus=self.current)
 
     def _load_names(self):
         did = self.current
         self._names_for = did  # the boxes now hold this pump's names
         self._set_names_enabled(bool(did))
         if not did:
-            self.lbl_current.setText("Click a pump to name it and its heads.")
+            self.lbl_current.setText("Click a pump to name it and its heads, and to see its run limit.")
             for e in [self.edit_pump, *self.edit_heads]:
                 e.clear()
+            self.show_limit()
             return
         cfg = self.host.config
         device = next((d for d in self.host.cloud_devices if d.get("did") == did), {})
@@ -1139,40 +1167,7 @@ class RackTab(QWidget):
             row_label.setToolTip(f"This pump's channel {ch}" if number(did, ch) != ch else "")
         for ch, e in enumerate(self.edit_heads, start=1):
             e.setText(cfg.head_name(did, ch))
-        limits = (list(cfg.get_pump(did).get("limits") or []) + [None] * 4)[:4]
-        self._loading = True
-        try:
-            self._label_limits()
-            for combo, value in zip(self.limit_combos, limits, strict=True):
-                idx = combo.findData(value)
-                combo.setCurrentIndex(idx if idx >= 0 else 0)
-        finally:
-            self._loading = False
-
-    def _label_limits(self):
-        """Say in the choices what the default is now, and under them the window a limit uses."""
-        g = self.host.config.data.get("guard", {})
-        window = int(g.get("window_min", 60))
-        on = bool(g.get("enabled", True))
-        default = f"Default ({int(g.get('on_min', 30))} min)" if on else "Default (off)"
-        for combo in self.limit_combos:
-            combo.setItemText(0, default)
-            combo.setItemData(
-                0,
-                f"The limit in Settings → Pump safety: {int(g.get('on_min', 30))} min in any {window} min"
-                if on
-                else "Settings → Pump safety has the limit turned off, so this head has none",
-                Qt.ItemDataRole.ToolTipRole,
-            )
-            for i in range(2, combo.count()):
-                combo.setItemData(
-                    i, f"At most {combo.itemData(i)} min in any {window} min", Qt.ItemDataRole.ToolTipRole
-                )
-        self.lbl_limits.setText(
-            f"On-time limits count over any {window} min (Settings → Pump safety). A head's own limit "
-            "applies even when the default is off"
-            + ("." if on else "; heads left on Default have no limit now.")
-        )
+        self.show_limit()
 
     def _save_names(self):
         did = getattr(self, "_names_for", None)  # the pump whose names are in the boxes

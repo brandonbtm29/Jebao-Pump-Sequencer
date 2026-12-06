@@ -56,15 +56,40 @@ class Limit:
     enabled: bool = True
 
     def text(self):
+        """What it does to a long dose, e.g. "30 min on, then 10 min rest"."""
         if not self.enabled:
             return "no limit"
-        return f"{self.on_s / 60:g} min in any {self.window_s / 60:g} min"
+        return f"{minutes(self.on_s)} min on, then {minutes(nonstop_rest_s(self))} min rest"
+
+    def short(self):
+        """For a badge: "30 on · 10 rest"."""
+        return (
+            f"{minutes(self.on_s)} on · {minutes(nonstop_rest_s(self))} rest" if self.enabled else "no limit"
+        )
+
+
+def minutes(seconds):
+    """Seconds as minutes for people: 1800 -> "30", 345 -> "5.8"."""
+    return f"{seconds / 60:.1f}".rstrip("0").rstrip(".")
 
 
 def resting_need(limit):
     """How much on-time a resting head waits for before it runs again: a sixth of the
     limit, at least a minute, so it doesn't flick on and off."""
     return min(limit.on_s, max(60.0, limit.on_s / 6))
+
+
+def min_rest_s(on_s):
+    """The shortest rest a limit of ``on_s`` can have: a resting head waits for this much budget
+    (a sixth of the run time, at least a minute) before it runs again."""
+    return resting_need(Limit(on_s, on_s))
+
+
+def window_for(on_s, rest_s):
+    """The window that makes a head that pumps nonstop run ``on_s``, then rest ``rest_s`` (at
+    least :func:`min_rest_s`): the inverse of :func:`nonstop_rest_s`."""
+    need = min_rest_s(on_s)
+    return on_s + max(float(rest_s), need) - need
 
 
 def nonstop_rest_s(limit):

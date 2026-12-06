@@ -983,7 +983,7 @@ class CalibrationTab(QWidget):
         if limit is not None and limit.enabled and need > limit.on_s:
             return (
                 f"A {need / 60:.0f} min run is longer than this head's on-time limit "
-                f"({limit.text()}). Lower Volume per head, or raise the head's limit in the Rack tab."
+                f"({limit.text()}). Lower Volume per head, or raise its pump's run limit (Settings → Pump safety)."
             )
         if guard.budget_left((did, ch)) < need:
             when = datetime.fromtimestamp(guard.resume_at((did, ch), need))

@@ -240,6 +240,11 @@ def test_head_limits_from_settings_and_rack(pumps):
     window.config.data["guard"]["enabled"] = False
     assert not window.head_limit(("A", 1)).enabled
     assert window.head_limit(("A", 3)).enabled  # its own limit still applies
+    assert window.head_limit(("A", 3)).window_s == 60 * MIN  # no rest of its own: the default's window
+    window.config.get_pump("A")["rest_min"] = 10  # 2.15.2: the pump's own rest
+    own = window.head_limit(("A", 3))
+    assert own.on_s == 15 * MIN and pumpguard.nonstop_rest_s(own) == pytest.approx(10 * MIN)
+    del window.config.get_pump("A")["rest_min"]
 
 
 def test_sequence_step_sends_off_even_when_cancelled(pumps, qt_loop):

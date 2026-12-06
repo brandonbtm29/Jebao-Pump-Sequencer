@@ -4,6 +4,18 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+- **Pump safety limits, one list of every pump.** Settings → Pump safety → *Pump safety limits…* (also in the Rack
+  tab, next to the pump you clicked) shows each pump with *Default*, *No limit* or *Run, then rest* and two boxes:
+  run 30 min, then rest 10 min. The default for pumps left on Default is set there the same way. Pumps with a limit
+  wear a badge in the Manual tab (⏱ 30 on · 10 rest).
+
+### Changed
+- **Limits are per pump and say run and rest.** The Rack tab's four per-head limit menus are gone: a pump's limit
+  covers its four heads, and its rest is its own instead of coming from the default's window. Log lines, the badge
+  and Settings say "30 min on, then 10 min rest" instead of "30 min in any 35 min". Limits set before keep working:
+  older versions read a pump's run time as before, with the default's window.
+
 ## [2.15.1] - 2026-12-06
 
 ### Added

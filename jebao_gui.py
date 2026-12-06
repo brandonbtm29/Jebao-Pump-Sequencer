@@ -45,6 +45,7 @@ import eventlog
 import lab_cards
 import lab_manager
 import netwatch
+import pump_safety
 import pumpguard
 import rack
 import sequence
@@ -768,38 +769,18 @@ class SettingsDialog(QDialog):
 
         layout.addRow(QLabel("<b>Pump safety</b>"))
         guard = self.config.data.get("guard", {})
-        self.chk_limit = QCheckBox("Limit how long each head can run")
-        self.chk_limit.setChecked(bool(guard.get("enabled", True)))
-        self.chk_limit.setToolTip(
-            "A dose that reaches the limit turns the head off to rest, then carries on when it "
-            "may (the full volume still goes in, just later). A dose with 2 min or less left when "
-            "it gets there finishes first. Each head can have its own limit "
-            "or none, in the Rack tab; a head's own limit applies even when this is off, over "
-            "the window set here."
+        # How long each pump may run before it rests: its own window (pump_safety.py), one row per pump.
+        self.lbl_limits = QLabel()
+        self.lbl_limits.setWordWrap(True)
+        self.btn_limits = QPushButton("Pump safety limits…")
+        self.btn_limits.setToolTip(
+            "Set, for each pump, how long it may run before it rests (e.g. 30 min on, then 10 min "
+            "rest), or no limit, and the default for the others."
         )
-        self.spin_limit_on = QSpinBox()
-        self.spin_limit_on.setRange(1, 600)
-        self.spin_limit_on.setSuffix(" min")
-        self.spin_limit_on.setValue(int(guard.get("on_min", 30)))
-        self.spin_limit_window = QSpinBox()
-        self.spin_limit_window.setRange(5, 1440)
-        self.spin_limit_window.setSuffix(" min")
-        self.spin_limit_window.setValue(int(guard.get("window_min", 60)))
-        limit_row = QHBoxLayout()
-        limit_row.addWidget(QLabel("At most"))
-        limit_row.addWidget(self.spin_limit_on)
-        limit_row.addWidget(QLabel("in any"))
-        limit_row.addWidget(self.spin_limit_window)
-        limit_row.addStretch(1)
-        layout.addRow(self.chk_limit)
-        layout.addRow("On-time limit:", limit_row)
-        self.lbl_limit_pattern = QLabel()  # what the two numbers mean for a long dose
-        self.lbl_limit_pattern.setWordWrap(True)
-        self.lbl_limit_pattern.setStyleSheet("color: gray;")
-        layout.addRow("", self.lbl_limit_pattern)
-        self.spin_limit_on.valueChanged.connect(self._show_limit_pattern)
-        self.spin_limit_window.valueChanged.connect(self._show_limit_pattern)
-        self._show_limit_pattern()
+        self.btn_limits.clicked.connect(self._open_limits)
+        layout.addRow("Run limits:", self.btn_limits)
+        layout.addRow("", self.lbl_limits)
+        self._show_limits()
         self.chk_one_per_channel = QCheckBox("Manual tab: one head at a time in each channel")
         self.chk_one_per_channel.setChecked(bool(guard.get("one_per_channel", True)))
         self.chk_one_per_channel.setToolTip(
@@ -830,14 +811,19 @@ class SettingsDialog(QDialog):
         width = 560
         self.resize(width, max(self.sizeHint().height(), layout.totalHeightForWidth(width)))
 
-    def _show_limit_pattern(self):
-        on = min(self.spin_limit_on.value(), self.spin_limit_window.value())
-        rest = pumpguard.nonstop_rest_s(pumpguard.Limit(on * 60, self.spin_limit_window.value() * 60)) / 60
-        rest = f"{rest:.1f}".rstrip("0").rstrip(".")
-        self.lbl_limit_pattern.setText(
-            f"A head that pumps nonstop runs {on} min, then rests {rest} min, and so on. "
-            "Each minute more after “in any” is a minute more of rest."
+    def _show_limits(self):
+        host = self.parent()
+        devices = getattr(host, "cloud_devices", []) or []
+        name_of = getattr(host, "get_device_name", lambda did: did)
+        self.lbl_limits.setText(
+            pump_safety.overview(self.config, [d.get("did") for d in devices if d.get("did")], name_of)
         )
+
+    def _open_limits(self):
+        host = self.parent()
+        if hasattr(host, "open_pump_safety"):
+            host.open_pump_safety(self)
+        self._show_limits()
 
     def accept(self):
         self.secrets.data["username"] = self.user_input.text().strip()
@@ -847,12 +833,8 @@ class SettingsDialog(QDialog):
         self.config.data["theme"] = self.theme_combo.currentText()
         self.config.data["text_size"] = self.size_combo.currentText()
         self.config.data["log_keep_days"] = self.log_days_spin.value()
-        self.config.data["guard"] = {
-            "enabled": self.chk_limit.isChecked(),
-            "on_min": min(self.spin_limit_on.value(), self.spin_limit_window.value()),
-            "window_min": self.spin_limit_window.value(),
-            "one_per_channel": self.chk_one_per_channel.isChecked(),
-        }
+        # the run limits are saved by their own window; only this one is set here
+        self.config.data.setdefault("guard", {})["one_per_channel"] = self.chk_one_per_channel.isChecked()
         self.config.save()
         eventlog.prune(eventlog.log_dir(DATA_DIR), self.log_days_spin.value())
 
@@ -1671,6 +1653,22 @@ class JebaoPumpGUI(QMainWindow):
 
     # --- Discord notifications (discord_notify.py, Settings → Discord) -------------------------
 
+    def open_pump_safety(self, parent=None, focus=None):
+        """Pump safety limits: each pump's run and rest, and the default (pump_safety.py)."""
+        dlg = pump_safety.PumpSafetyDialog(self, parent or self, focus=focus)
+        if not dlg.exec():
+            return False
+        dids = [d.get("did") for d in self.cloud_devices if d.get("did")]
+        logger.info("Pump safety limits: " + pump_safety.overview(self.config, dids, self.get_device_name))
+        QTimer.singleShot(0, self.limits_changed)  # not from inside the dialog's own signal
+        return True
+
+    def limits_changed(self):
+        """Show the new limits: the Rack tab's pump panel (the Manual badges refresh themselves)."""
+        rack_tab = getattr(self, "rack_tab", None)
+        if rack_tab is not None:
+            rack_tab.show_limit()
+
     def open_discord_settings(self, parent=None):
         DiscordDialog(self, parent or self).exec()
 
@@ -2033,7 +2031,10 @@ class JebaoPumpGUI(QMainWindow):
     # --- Pump guard: no head left running, none running too long ---
 
     def head_limit(self, key):
-        """The on-time limit for a head: the default from Settings, or its own (Rack tab)."""
+        """The on-time limit for a head: its pump's own (Pump safety limits) or the default.
+        A pump's own run time is per head in ``limits`` (minutes, "off" or None); its rest is
+        ``rest_min`` (2.15.2). Without ``rest_min`` (set before 2.15.2) it rests as the default's
+        window gives, which is also what older versions do with it."""
         g = self.config.data.get("guard", {})
         default = pumpguard.Limit(
             on_s=float(g.get("on_min", 30)) * 60,
@@ -2041,12 +2042,17 @@ class JebaoPumpGUI(QMainWindow):
             enabled=bool(g.get("enabled", True)),
         )
         did, ch = key
-        own = (self.config.data.get("pumps", {}).get(did, {}).get("limits") or [None] * 4)[ch - 1 : ch]
+        pump = self.config.data.get("pumps", {}).get(did, {})
+        own = (pump.get("limits") or [None] * 4)[ch - 1 : ch]
         own = own[0] if own else None
         if own == "off":
             return pumpguard.Limit(default.on_s, default.window_s, enabled=False)
-        if isinstance(own, (int, float)) and own > 0:
-            return pumpguard.Limit(min(float(own) * 60, default.window_s), default.window_s, enabled=True)
+        if isinstance(own, (int, float)) and not isinstance(own, bool) and own > 0:
+            on = float(own) * 60
+            rest = pump.get("rest_min")
+            if isinstance(rest, (int, float)) and not isinstance(rest, bool) and rest >= 0:
+                return pumpguard.Limit(on, pumpguard.window_for(on, float(rest) * 60), enabled=True)
+            return pumpguard.Limit(min(on, default.window_s), default.window_s, enabled=True)
         return default
 
     def _guard_stopped(self, key):
