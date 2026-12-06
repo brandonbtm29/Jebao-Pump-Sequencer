@@ -4,6 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [2.16.0] - 2026-12-06
+
 ### Added
 - **Resume a run where each channel stopped.** After a run fails or is stopped, *Resume where it stopped…* on the
   Running page (or *Resume the run picked…* under Recent runs, also after the app was closed) shows where each channel
@@ -434,7 +436,8 @@ The working app before tracked releases.
 - Settings Folder option, so your login and pump settings can live in a synced folder and stay the same on every computer.
 - Double-click launchers for Windows and macOS.
 
-[Unreleased]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.3...HEAD
+[Unreleased]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.16.0...HEAD
+[2.16.0]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.3...v2.16.0
 [2.15.3]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.2...v2.15.3
 [2.15.2]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.1...v2.15.2
 [2.15.1]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.0...v2.15.1
