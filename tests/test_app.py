@@ -417,6 +417,16 @@ def test_log_retention_is_a_setting(window, monkeypatch):
     assert window.config.data["log_keep_days"] == 45 and pruned == [45]
 
 
+def test_pump_safety_says_what_the_limit_means(window):
+    dlg = jebao_gui.SettingsDialog(window.secrets, window.config, window)
+    dlg.spin_limit_window.setValue(35)
+    dlg.spin_limit_on.setValue(30)
+    assert dlg.lbl_limit_pattern.text().startswith("A head that pumps nonstop runs 30 min, then rests 10 min")
+    dlg.spin_limit_window.setValue(60)
+    assert "runs 30 min, then rests 35 min" in dlg.lbl_limit_pattern.text()
+    dlg.reject()
+
+
 # --- quick wins: approvals banner, sorting, no Restart button, clock --------------------------
 
 

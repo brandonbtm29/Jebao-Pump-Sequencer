@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+- **Settings → Pump safety says what the limit means**: under the two numbers, a line such as *A head that pumps
+  nonstop runs 30 min, then rests 10 min*. For 30 min on and 10 min of rest, enter **30 min in any 35 min**.
+
 ### Changed
 - **A dose with 2 min or less left when it reaches its on-time limit finishes** instead of resting. A head had
   rested 35 min to pump its last few seconds. A new dose on a head whose time is used up still rests first, and

@@ -67,6 +67,13 @@ def resting_need(limit):
     return min(limit.on_s, max(60.0, limit.on_s / 6))
 
 
+def nonstop_rest_s(limit):
+    """How long a head that pumps nonstop rests each time it reaches its limit: the window,
+    less the limit, plus the budget it waits for. 30 min in any 35 min: 30 min on, 10 min rest."""
+    on = min(limit.on_s, limit.window_s)
+    return limit.window_s - on + resting_need(Limit(on, limit.window_s))
+
+
 class OnTimeBudget:
     """When each head was on, to work out how long it ran in the last ``window``."""
 

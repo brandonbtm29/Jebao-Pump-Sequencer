@@ -793,6 +793,13 @@ class SettingsDialog(QDialog):
         limit_row.addStretch(1)
         layout.addRow(self.chk_limit)
         layout.addRow("On-time limit:", limit_row)
+        self.lbl_limit_pattern = QLabel()  # what the two numbers mean for a long dose
+        self.lbl_limit_pattern.setWordWrap(True)
+        self.lbl_limit_pattern.setStyleSheet("color: gray;")
+        layout.addRow("", self.lbl_limit_pattern)
+        self.spin_limit_on.valueChanged.connect(self._show_limit_pattern)
+        self.spin_limit_window.valueChanged.connect(self._show_limit_pattern)
+        self._show_limit_pattern()
         self.chk_one_per_channel = QCheckBox("Manual tab: one head at a time in each channel")
         self.chk_one_per_channel.setChecked(bool(guard.get("one_per_channel", True)))
         self.chk_one_per_channel.setToolTip(
@@ -822,6 +829,15 @@ class SettingsDialog(QDialog):
         # Tall enough for the wrapped explanations, instead of squashing them.
         width = 560
         self.resize(width, max(self.sizeHint().height(), layout.totalHeightForWidth(width)))
+
+    def _show_limit_pattern(self):
+        on = min(self.spin_limit_on.value(), self.spin_limit_window.value())
+        rest = pumpguard.nonstop_rest_s(pumpguard.Limit(on * 60, self.spin_limit_window.value() * 60)) / 60
+        rest = f"{rest:.1f}".rstrip("0").rstrip(".")
+        self.lbl_limit_pattern.setText(
+            f"A head that pumps nonstop runs {on} min, then rests {rest} min, and so on. "
+            "Each minute more after “in any” is a minute more of rest."
+        )
 
     def accept(self):
         self.secrets.data["username"] = self.user_input.text().strip()

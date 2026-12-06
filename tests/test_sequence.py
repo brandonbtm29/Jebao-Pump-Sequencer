@@ -164,6 +164,17 @@ def test_long_dose_rests_for_the_on_time_limit():
     assert sq.resting_need(limit) == 5 * MIN
 
 
+def test_thirty_in_any_thirty_five_is_thirty_on_ten_off():
+    # Brandon's setting (2026-12-06): a long dose runs 30 min, rests 10 min, runs 30 min, ...
+    limit = pumpguard.Limit(on_s=30 * MIN, window_s=35 * MIN)
+    p = sq.plan([dose([["A", 1]], seconds=90 * MIN)], ctx(rates={"A": 1.0}, limit=lambda key: limit))
+    segs = [(seg.kind, round((seg.end - seg.start) / MIN)) for seg in p.lanes[1]]
+    assert segs == [("pump", 30), ("rest", 10), ("pump", 30), ("rest", 10), ("pump", 30)]
+    assert p.total_s == pytest.approx(110 * MIN, abs=2)
+    assert pumpguard.nonstop_rest_s(limit) == pytest.approx(10 * MIN)
+    assert pumpguard.nonstop_rest_s(pumpguard.Limit(30 * MIN, 60 * MIN)) == pytest.approx(35 * MIN)
+
+
 def test_a_dose_with_two_minutes_or_less_left_finishes_instead_of_resting():
     limit = pumpguard.Limit(on_s=30 * MIN, window_s=60 * MIN)
     assert pumpguard.FINISH_WITHIN_S == 2 * MIN
