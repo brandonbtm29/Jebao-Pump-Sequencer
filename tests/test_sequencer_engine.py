@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+import jebao_gui
 import sequence as sq
 
 
@@ -596,6 +597,64 @@ def test_one_head_after_the_other_in_a_channel_is_fine(guarded, qt_loop):
     window, sent = guarded
     _, loop = qt_loop
     assert run_checked(loop, window, [dose([["A", 1]], 0.2), dose([["B", 1]], 0.2)]) == "done"
+
+
+def test_a_head_waits_for_an_off_that_is_still_being_retried(guarded, qt_loop, monkeypatch, caplog):
+    # 2026-12-06: the cloud timed out on JP4 · CH2's OFF; the next step's head in that channel failed
+    # the run at once, though the guard's retry got the OFF through 20 s later.
+    window, sent = guarded
+    _, loop = qt_loop
+    failed = []
+
+    async def flaky(did, attrs):
+        sent.append((did, dict(attrs)))
+        if did == "A" and attrs.get("channe1") is False and len(failed) < 2:
+            failed.append(1)
+            return False  # A · CH1's OFF and the guard's first retry don't go through (cloud down)
+        return True
+
+    monkeypatch.setattr(window, "_post_control", flaky)
+    with caplog.at_level("INFO", logger="JebaoGUI"):
+        outcome = run_checked(loop, window, [dose([["A", 1]], 0.2), dose([["B", 1]], 0.2)])
+    assert outcome == "done", window.seq_run.why
+    assert "Waiting for JP 1 · CH1 to be confirmed off" in caplog.text
+    assert "JP 1 · CH1 is off; starting." in caplog.text
+    assert offs_and_ons(sent, "B", 1) == [True, False]
+    a_offs = [i for i, (d, a) in enumerate(sent) if d == "A" and a.get("channe1") is False]
+    b_on = next(i for i, (d, a) in enumerate(sent) if d == "B" and a.get("channe1") is True)
+    assert len(a_offs) >= 3 and a_offs[2] < b_on  # B went on only after A's OFF got through
+
+
+def test_a_head_still_fails_if_the_other_off_is_never_confirmed(guarded, qt_loop, monkeypatch):
+    window, sent = guarded
+    _, loop = qt_loop
+    monkeypatch.setattr(jebao_gui, "STOPPING_WAIT_S", 0.6)
+
+    async def no_off_for_a(did, attrs):
+        sent.append((did, dict(attrs)))
+        return not (did == "A" and attrs.get("channe1") is False)
+
+    monkeypatch.setattr(window, "_post_control", no_off_for_a)
+    try:
+        outcome = run_checked(loop, window, [dose([["A", 1]], 0.2), dose([["B", 1]], 0.2)])
+        assert outcome == "failed" and "is already pumping into CH1" in window.seq_run.why
+        assert True not in offs_and_ons(sent, "B", 1)  # never turned on next to a head that may be running
+    finally:
+        window.guard.must_off.pop(("A", 1), None)  # let the guard's retrying end
+        loop.run_until_complete(asyncio.sleep(0.1))
+
+
+def test_a_head_that_is_really_on_fails_the_step_at_once(guarded, qt_loop):
+    window, sent = guarded
+    _, loop = qt_loop
+    window.guard.app_on[("A", 1)] = True  # on, not on its way off: no waiting
+    try:
+        started = time.monotonic()
+        with pytest.raises(jebao_gui.ChannelBusy):
+            loop.run_until_complete(window._turn_on("B", 1, "sequence"))
+        assert time.monotonic() - started < 0.3
+    finally:
+        window.guard.app_on[("A", 1)] = False
 
 
 def test_a_manual_dose_in_the_channel_stops_a_sequence_head(guarded, qt_loop):

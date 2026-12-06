@@ -4,6 +4,12 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+- **A short cloud hiccup no longer fails a run.** When the cloud timed out on one head's OFF, the next head in the
+  same channel failed at once ("…is already pumping into CH2"), because that OFF wasn't confirmed yet; the app's retry
+  got it through 20 s later (2026-12-06, an SPE run on Continuous Column). Now a head waits up to 90 s for such an OFF
+  to be confirmed, then starts. Nothing starts while it waits, and a head that is really on still stops the step.
+
 ## [2.15.2] - 2026-12-06
 
 ### Added

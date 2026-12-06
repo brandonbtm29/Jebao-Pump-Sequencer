@@ -233,6 +233,10 @@ DOMAIN = "usapi.gizwits.com"
 REQUEST_TIMEOUT = 10
 # Seconds a head waits in the red bar (OFF not confirmed) before Discord is told
 GUARD_NOTIFY_S = 60
+# A head that would share its channel with a head whose OFF is still being retried (the cloud timed out,
+# or its pump is offline) waits this long for that OFF to be confirmed before its step fails
+# (2026-12-06: one cloud timeout failed an SPE run; the OFF went through 20 s later).
+STOPPING_WAIT_S = 90
 
 
 class SecretsManager:
@@ -3171,14 +3175,18 @@ class JebaoPumpGUI(QMainWindow):
             return "stop" if self.one_per_channel_manual() else "off"
         return "off"
 
-    def _channel_user(self, key):
+    def _channel_user(self, key, stopping=True):
         """Another head that is (or may be) pumping into ``key``'s channel now, or None.
-        A head counts while it's on, its ON is on its way, or its OFF hasn't gone through."""
+        A head counts while it's on, its ON is on its way, or its OFF hasn't gone through.
+        ``stopping=False`` leaves out heads the app is only still stopping (their OFF didn't go
+        through yet, or their pump is offline): those are on their way off."""
         g = self.guard
-        maybe = set(self._claims) | set(g.must_off)
+        maybe = set(self._claims)
+        if stopping:
+            maybe |= set(g.must_off)
+            maybe |= {k for k, (_t, why) in g.unconfirmed.items() if why.startswith("pump offline")}
         maybe |= {k for k, on in g.app_on.items() if on}
         maybe |= {k for k, on in g._in_flight.items() if on}
-        maybe |= {k for k, (_t, why) in g.unconfirmed.items() if why.startswith("pump offline")}
         maybe |= {k for k in self.head_runs if (self.run_state(*k) or ("",))[0] == "running"}
         # a staccato between bursts keeps its channel for the next one (unless paused, like a run)
         maybe |= {k for k, gap in self.head_gaps.items() if not gap.paused}
@@ -3203,6 +3211,29 @@ class JebaoPumpGUI(QMainWindow):
             f"{label} didn't start: {busy} is already pumping into CH{number}, and {why} allow one "
             "head at a time per channel"
         )
+
+    async def _wait_for_stopping(self, key, source):
+        """If the only head in ``key``'s channel is one the app is still stopping (its OFF timed
+        out and is being retried, or its pump is offline), wait up to ``STOPPING_WAIT_S`` for its
+        OFF to be confirmed instead of failing at once. Nothing is turned on while waiting."""
+        if self._channel_rule(source) != "stop":
+            return
+        other = self._channel_user(key)
+        if other is None or self._channel_user(key, stopping=False) is not None:
+            return  # free, or a head that is really on: _check_channel decides
+        label, busy = self.head_label(*key), self.head_label(*other)
+        logger.warning(
+            f"[{label}] Waiting for {busy} to be confirmed off before starting (its OFF didn't go "
+            f"through at first; the app keeps retrying). Up to {STOPPING_WAIT_S} s."
+        )
+        deadline = time.monotonic() + STOPPING_WAIT_S
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+            if self._channel_user(key, stopping=False) is not None:
+                return  # something really turned on there: _check_channel says so
+            if self._channel_user(key) is None:
+                logger.info(f"[{label}] {busy} is off; starting.")
+                return
 
     def channel_problems(self, heads):
         """For the Manual tab: why some of ``heads`` may not start now (one head per channel)."""
@@ -3229,6 +3260,7 @@ class JebaoPumpGUI(QMainWindow):
         error instead of counting down as if it were pumping. Raises ``ChannelBusy`` if
         another head is pumping into the same channel and that isn't allowed."""
         key = (did, ch)
+        await self._wait_for_stopping(key, source)
         self._check_channel(key, source)
         self._claims.add(key)
         try:
