@@ -903,6 +903,8 @@ class JebaoPumpGUI(QMainWindow):
         self._motor_jobs = 0  # manual doses and calibration runs in progress
         self.head_runs = {}  # (did, ch) -> HeadRun for every head whose motor is running
         self.head_gaps = {}  # (did, ch) -> BetweenBursts: a manual staccato head between bursts
+        # (did, ch) -> {"burst", "total", "next_in" (s, between bursts) or None, "lane" (a sequence's) or None}
+        self.burst_info = {}
         self._dose_tasks = set()  # manual doses in progress (Emergency Stop cancels them)
         self.data_dir = DATA_DIR
         self.run_history_path = sequence.history_path(eventlog.log_dir(DATA_DIR), eventlog.computer_name())
@@ -2721,25 +2723,37 @@ class JebaoPumpGUI(QMainWindow):
                 await asyncio.sleep(0.1)
         logger.info(f"[{where}] {sequence.describe(step)} on {label}: motor on {sequence.fmt_time(pumping)}.")
         ls = run.lanes[lane]
+        key = (did, ch)
+        staccato = bursts > 1
         done = 0
-        for what, seconds in pattern:
-            if what == "gap":
+        try:
+            for what, seconds in pattern:
+                if what == "gap":
+                    info = {"burst": done, "total": bursts, "next_in": float(seconds), "lane": lane}
+                    self.burst_info[key] = info
 
-                def tick(left, done=done):
+                    def tick(left, done=done, info=info):
+                        info["next_in"] = left
+                        if not background:
+                            ls.detail = f"burst {done} of {bursts} done · next in {sequence.fmt_clock(left)}"
+
+                    await self._interruptible_sleep_timer(lane, seconds, tick=tick)
+                    continue
+                done += 1
+                if staccato:
+                    self.burst_info[key] = {"burst": done, "total": bursts, "next_in": None, "lane": lane}
+                    logger.info(f"[{where}] Burst {done} of {bursts} on {label}.")
                     if not background:
-                        ls.detail = f"burst {done} of {bursts} done · next in {sequence.fmt_clock(left)}"
-
-                await self._interruptible_sleep_timer(lane, seconds, tick=tick)
-                continue
-            done += 1
-            if bursts > 1 and not background:
-                ls.detail = f"burst {done} of {bursts}"
-            meter = []
-            try:
-                await self._timed_run(did, ch, seconds, meter=meter, lane=lane)
-            finally:
-                if rate and meter:
-                    run.add_delivered(label, meter[0] * rate / 60.0, lane=lane, background=background)
+                        ls.detail = f"burst {done} of {bursts}"
+                meter = []
+                try:
+                    await self._timed_run(did, ch, seconds, meter=meter, lane=lane)
+                finally:
+                    if rate and meter:
+                        run.add_delivered(label, meter[0] * rate / 60.0, lane=lane, background=background)
+        finally:
+            if self.burst_info.get(key, {}).get("lane") == lane:
+                self.burst_info.pop(key, None)
 
     async def _together(self, coros):
         """Run several heads' jobs at once. If one fails or is cancelled, the others are
@@ -2938,6 +2952,19 @@ class JebaoPumpGUI(QMainWindow):
         if gap is not None:
             progress = gap.done / gap.bursts if gap.bursts else 0.0
             return ("paused" if gap.paused else "between", progress, max(0.0, gap.remaining))
+        info = self.burst_info.get((did, ch))
+        if (
+            info
+            and info["lane"] is not None
+            and info["next_in"] is not None
+            and (did, ch) not in self.head_runs
+        ):
+            paused = self._ch_paused.get(info["lane"], False)  # a sequence's head between bursts
+            return (
+                "paused" if paused else "between",
+                info["burst"] / info["total"],
+                max(0.0, info["next_in"]),
+            )
         run = self.head_runs.get((did, ch))
         if run is None:
             return None
@@ -2946,6 +2973,14 @@ class JebaoPumpGUI(QMainWindow):
         lane = run.lane if run.lane is not None else ch
         paused = run.paused or (run.source == "sequence" and self._ch_paused.get(lane, False))
         return ("paused" if paused else "running", run.progress, max(0.0, run.remaining))
+
+    def burst_of(self, did, ch):
+        """(burst, bursts, between) for a head in a staccato dose or step, else None. ``burst``
+        is the one pumping now, or the last one done while ``between``."""
+        info = self.burst_info.get((did, ch))
+        if not info or info["total"] <= 1:
+            return None
+        return info["burst"], info["total"], info["next_in"] is not None
 
     def dispense_seconds(self, did, ch, value, unit):
         """Motor on-time for a dose of ``value`` mL (unit "volume") or ``value`` s (unit "time")."""
@@ -3065,8 +3100,21 @@ class JebaoPumpGUI(QMainWindow):
             done = 0
             for i, (kind, seconds) in enumerate(pattern):
                 if kind == "gap":
+                    self.burst_info[(did, ch)] = {
+                        "burst": done,
+                        "total": bursts,
+                        "next_in": seconds,
+                        "lane": None,
+                    }
                     await self._between_bursts(did, ch, seconds, done, bursts)
                     continue
+                if bursts > 1:
+                    self.burst_info[(did, ch)] = {
+                        "burst": done + 1,
+                        "total": bursts,
+                        "next_in": None,
+                        "lane": None,
+                    }
                 if done and not self.guard.over_limit((did, ch)):
                     await self._turn_on(did, ch, "manual")  # over the limit: the run rests first
                 await self._interruptible_motor_run(ch, did, seconds, source="manual")
@@ -3082,6 +3130,8 @@ class JebaoPumpGUI(QMainWindow):
             outcome = "failed"
             logger.error(f"{label}: {e}")
         finally:
+            if self.burst_info.get((did, ch), {}).get("lane", 0) is None:
+                self.burst_info.pop((did, ch), None)
             stopped = await self.send_cloud_command(did, {f"channe{ch}": False})
         if not stopped:
             logger.error(f"{label}: the STOP command failed; the app keeps retrying (see the red bar).")
@@ -3190,6 +3240,13 @@ class JebaoPumpGUI(QMainWindow):
         maybe |= {k for k in self.head_runs if (self.run_state(*k) or ("",))[0] == "running"}
         # a staccato between bursts keeps its channel for the next one (unless paused, like a run)
         maybe |= {k for k, gap in self.head_gaps.items() if not gap.paused}
+        maybe |= {
+            k
+            for k, b in self.burst_info.items()
+            if b["lane"] is not None
+            and b["next_in"] is not None
+            and not self._ch_paused.get(b["lane"], False)
+        }
         number = self.channel_number(*key)
         for other in sorted(maybe, key=str):
             if other != key and self.channel_number(*other) == number:

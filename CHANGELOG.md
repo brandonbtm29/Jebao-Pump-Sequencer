@@ -4,6 +4,12 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+- **Clearer staccato progress.** While a staccato step runs, each channel says which burst each head is on (*burst 3
+  of 10, pumping* or *burst 3 of 10 done, next in 0:42*) and shows *BETWEEN BURSTS*; the progress grid shows *▶ 3/10*;
+  Manual tab tiles show *Burst 4/10 · 0:05 left* or *3/10 done · next 0:42*; and the log has a line per burst. A head
+  between bursts keeps its channel for its next burst.
+
 ## [2.15.3] - 2026-12-06
 
 ### Fixed

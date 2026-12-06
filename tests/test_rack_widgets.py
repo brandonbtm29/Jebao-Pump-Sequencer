@@ -437,6 +437,11 @@ def test_a_head_between_bursts_shows_on_its_tile(bench):
     t = tile(window, "D1", 1)
     t.show_state("Head", "2.0 mL/min", False, True, ("between", 0.5, 7))
     assert t.lbl_status.text() == "Next burst in 0:07"
+    t.show_state("Head", "2.0 mL/min", False, True, ("between", 0.3, 42), burst=(3, 10, True))
+    assert t.lbl_status.text() == "3/10 done · next 0:42"
+    t.show_state("Head", "2.0 mL/min", False, True, ("running", 0.5, 5), burst=(4, 10, False))
+    assert t.lbl_status.text() == "Burst 4/10 · 0:05 left"
+    assert t.bar.value() == 350  # the whole dose: 3.5 of 10 bursts
 
 
 def test_emergency_stop_is_in_the_top_bar(bench):

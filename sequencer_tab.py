@@ -929,21 +929,32 @@ class LaneCard(QFrame):
         paused = bool(host._ch_paused.get(self.lane)) and not run.ended
         waiting = bool(host._ch_review_events.get(self.lane)) and not run.ended
         heads = []
-        resting = False
-        for (did, ch), hr in sorted(getattr(host, "head_runs", {}).items()):
-            if hr.source != "sequence" or (hr.lane if hr.lane is not None else ch) != self.lane:
-                continue
+        resting = between = pumping = False
+        mine = {
+            key
+            for key, hr in getattr(host, "head_runs", {}).items()
+            if hr.source == "sequence" and (hr.lane if hr.lane is not None else key[1]) == self.lane
+        }
+        mine |= {key for key, b in getattr(host, "burst_info", {}).items() if b.get("lane") == self.lane}
+        burst_of = getattr(host, "burst_of", lambda _did, _ch: None)
+        for did, ch in sorted(mine):
             st = host.run_state(did, ch)
             if not st:
                 continue
             name = host.head_label(did, ch)
+            burst = burst_of(did, ch)
+            of = f"burst {burst[0]} of {burst[1]}" if burst else ""
             if st[0] == "cooling":
                 resting = True
-                heads.append(f"{name}: resting, {sq.fmt_clock(st[2])} left")
+                heads.append(f"{name}: {of + ', ' if of else ''}resting, {sq.fmt_clock(st[2])} left")
             elif st[0] == "paused":
-                heads.append(f"{name}: paused")
+                heads.append(f"{name}: {of + ', ' if of else ''}paused")
+            elif st[0] == "between":
+                between = True
+                heads.append(f"{name}: {of} done, next in {sq.fmt_clock(st[2])}")
             else:
-                heads.append(f"{name}: pumping, {sq.fmt_clock(st[2])} left")
+                pumping = True
+                heads.append(f"{name}: {of + ', ' if of else ''}pumping, {sq.fmt_clock(st[2])} left")
         status = ls.status
         if run.ended and status not in ("idle", "done"):
             status = "stopped"
@@ -962,6 +973,8 @@ class LaneCard(QFrame):
             label, color = "PAUSED", "#E0A33A"
         elif resting:
             label, color = "RESTING", "#4FA3D1"
+        elif between and not pumping and status == "pumping":
+            label, color = "BETWEEN BURSTS", "#9B87F5"
         n = run.step_count()
         step_text = (
             f"Step {ls.top + 1} of {n}" if ls.top is not None and status not in ("idle", "done") else ""
@@ -3105,20 +3118,37 @@ class SequencerTab(QWidget):
                 for c in range(1, 1 + len(lanes)):
                     self.grid.setItem(r, c, QTableWidgetItem(""))
             self.grid.setFixedHeight(min(360, 32 + 28 * max(1, n)))
+        bursts = self._lane_bursts(run)
         for r in range(n):
             for c, ln in enumerate(lanes, start=1):
                 state = run.cells.get((r, ln))
-                if self._grid_cache.get((r, ln)) == state:
+                burst = bursts.get(ln) if state == sq.NOW and run.lanes[ln].top == r else None
+                if self._grid_cache.get((r, ln)) == (state, burst):
                     continue
-                self._grid_cache[(r, ln)] = state
+                self._grid_cache[(r, ln)] = (state, burst)
                 item = self.grid.item(r, c)
                 if state is None:
                     item.setText("")
                     continue
                 text, color = CELL.get(state, (state, "#9AA0A9"))
+                if burst:
+                    text = f"▶ {burst[0]}/{burst[1]}"
                 item.setText(text)
                 item.setForeground(QColor(color))
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    def _lane_bursts(self, run):
+        """{lane: (burst, bursts)} for lanes whose current step is a staccato in progress."""
+        out = {}
+        burst_of = getattr(self.host, "burst_of", None)
+        for key, b in getattr(self.host, "burst_info", {}).items():
+            lane = b.get("lane")
+            if lane is None or burst_of is None or lane in out:
+                continue
+            got = burst_of(*key)
+            if got:
+                out[lane] = got[:2]
+        return out
 
     # --- called by the main window ------------------------------------------------------------
 

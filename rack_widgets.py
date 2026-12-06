@@ -5,7 +5,8 @@ and the motor runs. The host provides:
 
 - ``config`` (ConfigManager), ``cloud_devices`` (list of dicts from the cloud)
 - ``get_device_name(did)``, ``rack_layout()``, ``save_rack_layout(layout)``
-- ``run_state(did, ch)`` -> None or (state, progress, seconds_left)
+- ``run_state(did, ch)`` -> None or (state, progress, seconds_left); ``burst_of(did, ch)`` -> None or
+  (burst, bursts, between) for a staccato head
 - ``head_limit(key)`` (a pumpguard.Limit, for the badges), ``open_pump_safety(parent, focus)``
 - ``dispense(heads, value, unit, burst=None, gap=0.0)`` (with ``burst``: staccato),
   ``dispense_pattern(did, ch, value, unit, burst, gap)``, ``pause_heads(heads)``,
@@ -137,8 +138,9 @@ class HeadTile(QPushButton):
             w.setStyleSheet(small + " color: grey;")
         self._shown = None
 
-    def show_state(self, name, rate_text, uncalibrated, online, run, status=None):
-        """Update the tile; ``run`` is None or (state, progress, seconds_left).
+    def show_state(self, name, rate_text, uncalibrated, online, run, status=None, burst=None):
+        """Update the tile; ``run`` is None or (state, progress, seconds_left); ``burst`` is None
+        or (burst, bursts, between) for a staccato head (``host.burst_of``).
 
         ``status`` = (text, color, progress or None) replaces the usual status line (the
         Calibration tab uses it to show each head's calibration).
@@ -160,7 +162,14 @@ class HeadTile(QPushButton):
             if state == "cooling":
                 text = f"Resting (on-time limit) · back in {fmt_seconds(left)}"
             elif state == "between":
-                text = f"Next burst in {fmt_seconds(left)}"
+                text = (
+                    f"{burst[0]}/{burst[1]} done · next {fmt_seconds(left)}"
+                    if burst
+                    else f"Next burst in {fmt_seconds(left)}"
+                )
+            elif burst and state == "running":
+                text = f"Burst {burst[0]}/{burst[1]} · {fmt_seconds(left)} left"
+                run = (state, (burst[0] - 1 + progress) / burst[1], left)  # the bar: the whole dose
             else:
                 text = f"{'Running' if state == 'running' else 'Paused'} · {fmt_seconds(left)} left"
         shown = (
@@ -256,6 +265,7 @@ class PumpCard(QFrame):
         self.show_limit()
         pump = host.config.get_pump(self.did)
         status_for = self.tab.status_for
+        burst_of = getattr(host, "burst_of", lambda _did, _ch: None)
         for tile in self.tiles:
             rate = pump["calibration"][tile.ch - 1]
             tile.show_state(
@@ -265,6 +275,7 @@ class PumpCard(QFrame):
                 online,
                 host.run_state(self.did, tile.ch),
                 status_for(self.did, tile.ch) if status_for else None,
+                burst_of(self.did, tile.ch),
             )
 
     def show_limit(self):

@@ -599,6 +599,38 @@ def test_one_head_after_the_other_in_a_channel_is_fine(guarded, qt_loop):
     assert run_checked(loop, window, [dose([["A", 1]], 0.2), dose([["B", 1]], 0.2)]) == "done"
 
 
+def test_a_staccato_step_shows_which_burst_each_head_is_at(pumps, qt_loop, caplog):
+    window, sent, _ = pumps
+    _, loop = qt_loop
+    step = {**sq.new_step("staccato", heads=[["A", 1]]), "volume": 0.3, "burst": 0.1, "gap": 0.6}
+    tab = window.sequencer_tab
+    seen = {}
+
+    async def during(task):
+        await until(lambda: (window.run_state("A", 1) or ("",))[0] == "between")
+        seen["state"] = window.run_state("A", 1)
+        seen["burst"] = window.burst_of("A", 1)
+        tab.refresh_running()
+        card = tab.lane_cards[1]
+        seen["label"] = card.state.text()
+        seen["heads"] = card.heads.text()
+        seen["cell"] = tab.grid.item(0, 1).text()
+        await until(lambda: window.burst_of("A", 1) == (2, 3, False))
+        seen["tile"] = window.run_state("A", 1)[0]
+
+    with caplog.at_level("INFO", logger="JebaoGUI"):
+        assert run(loop, window, [step], during=during) == "done"
+    assert seen["state"][0] == "between" and seen["state"][1] == pytest.approx(1 / 3)
+    assert seen["burst"] == (1, 3, True)
+    assert seen["label"] == "BETWEEN BURSTS"
+    assert seen["heads"].startswith("JP 1 · CH1: burst 1 of 3 done, next in")
+    assert seen["cell"] == "▶ 1/3"
+    assert seen["tile"] == "running"  # pumping burst 2
+    for n in (1, 2, 3):
+        assert f"[CH1 · step 1] Burst {n} of 3 on JP 1 · CH1." in caplog.text
+    assert window.burst_info == {}  # cleared when the step ends
+
+
 def test_a_head_waits_for_an_off_that_is_still_being_retried(guarded, qt_loop, monkeypatch, caplog):
     # 2026-12-06: the cloud timed out on JP4 · CH2's OFF; the next step's head in that channel failed
     # the run at once, though the guard's retry got the OFF through 20 s later.
