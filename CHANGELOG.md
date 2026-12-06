@@ -4,6 +4,11 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+- **A dose with 2 min or less left when it reaches its on-time limit finishes** instead of resting. A head had
+  rested 35 min to pump its last few seconds. A new dose on a head whose time is used up still rests first, and
+  the Sequencer's Preview counts it the same way.
+
 ## [2.15.0] - 2026-12-03
 
 ### Added

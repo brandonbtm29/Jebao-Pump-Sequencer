@@ -278,6 +278,7 @@ def test_dose_rests_at_the_limit_and_carries_on(pumps, qt_loop, monkeypatch, cap
     window, sent, _state = pumps
     _, loop = qt_loop
     monkeypatch.setattr(window, "head_limit", lambda key: Limit(on_s=0.4, window_s=1.0))
+    monkeypatch.setattr(pumpguard, "FINISH_WITHIN_S", 0.1)  # 0.3 s left at the limit: more than that
     seen = []
 
     async def watch():
@@ -300,6 +301,34 @@ def test_dose_rests_at_the_limit_and_carries_on(pumps, qt_loop, monkeypatch, cap
     assert "cooling" in seen and "running" in seen
     assert took >= 1.0  # it waited for the window to free up
     assert "Reached its on-time limit" in caplog.text and "carrying on" in caplog.text
+
+
+def test_a_dose_with_little_left_finishes_instead_of_resting(pumps, qt_loop, monkeypatch, caplog):
+    window, sent, _state = pumps
+    _, loop = qt_loop
+    monkeypatch.setattr(window, "head_limit", lambda key: Limit(on_s=0.4, window_s=1.5))
+    monkeypatch.setattr(pumpguard, "FINISH_WITHIN_S", 0.5)  # (2 min in the app)
+
+    async def timed(seconds):
+        started = time.time()
+        await window._timed_run("A", 1, seconds, source="manual")
+        return time.time() - started
+
+    with caplog.at_level("INFO", logger="JebaoGUI"):
+        took = loop.run_until_complete(timed(0.7))  # reaches the limit with 0.3 s left
+    assert [a["channe1"] for _d, a in sent] == [True, False]  # one go: no rest
+    assert took < 1.0
+    assert "with 0 s of pumping left: finishing the dose instead of resting" in caplog.text
+    assert "Resting until" not in caplog.text
+
+    # a new short dose on the same head, its budget used up: that one rests first
+    sent.clear()
+    caplog.clear()
+    with caplog.at_level("INFO", logger="JebaoGUI"):
+        took = loop.run_until_complete(timed(0.2))
+    assert "Reached its on-time limit" in caplog.text and "Resting until" in caplog.text
+    assert "finishing the dose" not in caplog.text
+    assert [a["channe1"] for _d, a in sent][-2:] == [True, False] and took >= 0.4
 
 
 def test_startup_check_turns_off_a_head_left_running(pumps, qt_loop, monkeypatch, caplog):

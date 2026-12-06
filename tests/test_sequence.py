@@ -164,6 +164,22 @@ def test_long_dose_rests_for_the_on_time_limit():
     assert sq.resting_need(limit) == 5 * MIN
 
 
+def test_a_dose_with_two_minutes_or_less_left_finishes_instead_of_resting():
+    limit = pumpguard.Limit(on_s=30 * MIN, window_s=60 * MIN)
+    assert pumpguard.FINISH_WITHIN_S == 2 * MIN
+
+    def kinds(minutes):
+        p = sq.plan([dose([["A", 1]], seconds=minutes * MIN)], ctx(rates={"A": 1.0}, limit=lambda key: limit))
+        return [seg.kind for seg in p.lanes[1]], p.total_s / MIN
+
+    assert kinds(32) == (["pump"], pytest.approx(32))  # 2 min left at the limit: finishes
+    assert kinds(33)[0] == ["pump", "rest", "pump"]  # 3 min left: rests first
+    # a second dose on the same head starts with no budget left: it rests, however short it is
+    two = [dose([["A", 1]], seconds=31 * MIN), dose([["A", 1]], seconds=1 * MIN)]
+    p = sq.plan(two, ctx(rates={"A": 1.0}, limit=lambda key: limit))
+    assert [seg.kind for seg in p.lanes[1]] == ["pump", "rest", "pump"]
+
+
 def test_sub_sequences_open_up_on_their_lanes_and_cant_run_themselves():
     elute = sq.to_saved_all([dose([["A", 1], ["A", 2]], ml=1)])
     loop = sq.to_saved_all([{**sq.new_step("sequence"), "name": "Loop"}])

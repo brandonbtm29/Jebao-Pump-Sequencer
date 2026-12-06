@@ -17,7 +17,9 @@ what really happens:
 - **On-time budget.** Each head may run at most ``on_s`` seconds in any ``window_s``
   seconds (30 min in 60 min by default; per head it can be different or off).
   Doses pause to let the head cool and carry on when the budget allows, using
-  :meth:`over_limit` and :meth:`resume_at`. Anything else over the limit is turned off.
+  :meth:`over_limit` and :meth:`resume_at`; a dose with at most ``FINISH_WITHIN_S`` of
+  pumping left when it reaches the limit finishes first. Anything else over the limit is
+  turned off.
 
 No Qt here: sending, reading and logging are passed in, so it can be tested on its own.
 """
@@ -40,6 +42,10 @@ CONFIRM_GRACE_S = 45  # an OFF not yet confirmed by the pump's report shows as p
 CLOCK_SLACK_S = 60  # the cloud's report times and this PC's clock may differ by this much
 KEEP_HISTORY_S = 25 * 3600  # on-time history kept (the longest window in Settings is 24 h)
 RETRY_DELAYS = (1, 2, 5, 10, 20, 30)  # seconds between OFF retries (then every 30 s)
+# A dose that reaches its on-time limit with this little pumping left finishes instead of resting
+# (Brandon, 2026-12-06: a head rested 35 min to pump its last 3 s). A dose that starts on a head
+# with no budget left still rests first, so back-to-back short doses can't skip the rests.
+FINISH_WITHIN_S = 120
 _CH = re.compile(r"^channe(\d)$")
 
 

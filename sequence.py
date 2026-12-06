@@ -753,7 +753,9 @@ def resting_need(limit):
 
 
 def _pump_with_limit(budget, key, t, seconds, limit):
-    """Pump ``seconds`` from ``t`` under the on-time limit. Returns (end, [(kind, a, b)])."""
+    """Pump ``seconds`` from ``t`` under the on-time limit. Returns (end, [(kind, a, b)]).
+    As the app: a dose that reaches the limit with at most ``pumpguard.FINISH_WITHIN_S`` left
+    finishes; one that starts with no budget left rests first."""
     out = []
     left = float(seconds)
     need = resting_need(limit)
@@ -791,6 +793,8 @@ def _pump_with_limit(budget, key, t, seconds, limit):
                 else:
                     lo = mid
             x = max(hi, 1e-3)
+            if left - x <= pumpguard.FINISH_WITHIN_S:
+                x = left  # little left when it gets there: it finishes
         budget.stop(key, t + x)
         out.append(("pump", t, t + x))
         t += x

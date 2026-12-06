@@ -139,6 +139,7 @@ class HeadRun:
     cancelled: bool = False
     resume: asyncio.Event = field(default_factory=asyncio.Event)
     cooling_until: float | None = None  # resting after its on-time limit (time.time())
+    finishing: bool = False  # reached its limit with little left: finishes instead of resting
     lane: int | None = None  # a sequence's lane (CH number) it runs in; ch is the pump's own channel
 
     @property
@@ -771,7 +772,8 @@ class SettingsDialog(QDialog):
         self.chk_limit.setChecked(bool(guard.get("enabled", True)))
         self.chk_limit.setToolTip(
             "A dose that reaches the limit turns the head off to rest, then carries on when it "
-            "may (the full volume still goes in, just later). Each head can have its own limit "
+            "may (the full volume still goes in, just later). A dose with 2 min or less left when "
+            "it gets there finishes first. Each head can have its own limit "
             "or none, in the Rack tab; a head's own limit applies even when this is off, over "
             "the window set here."
         )
@@ -2829,11 +2831,11 @@ class JebaoPumpGUI(QMainWindow):
                     if run.cancelled or (by_channel and self._ch_cancelled.get(lane, False)):
                         raise asyncio.CancelledError(f"CH{lane} dose cancelled while paused.")
                     logger.info(f"[{self.head_label(pump_did, ch)}] Resuming ({run.remaining:.1f} s left).")
-                    if self.guard.over_limit(run.key):
+                    if self.guard.over_limit(run.key) and not self._finish_anyway(run):
                         continue  # rest first; it turns on again after
                     await self._turn_on(pump_did, ch, source)
 
-                if self.guard.over_limit(run.key):
+                if self.guard.over_limit(run.key) and not self._finish_anyway(run):
                     await self._rest_head(run, by_channel)
                     continue
 
@@ -2845,6 +2847,21 @@ class JebaoPumpGUI(QMainWindow):
             self._end_head_run(run)
             if meter is not None:
                 meter.append(max(0.0, run.duration - max(0.0, run.remaining)))
+
+    def _finish_anyway(self, run):
+        """A dose over its on-time limit with at most ``pumpguard.FINISH_WITHIN_S`` of pumping left
+        finishes instead of resting, once it has started (one that hasn't rests first)."""
+        if run.finishing:
+            return True
+        if not (0 < run.remaining <= pumpguard.FINISH_WITHIN_S and run.remaining < run.duration):
+            return False
+        run.finishing = True
+        logger.info(
+            f"[{self.head_label(*run.key)}] Reached its on-time limit "
+            f"({self.head_limit(run.key).text()}) with {run.remaining:.0f} s of pumping left: "
+            "finishing the dose instead of resting."
+        )
+        return True
 
     async def _rest_head(self, run, by_channel):
         """The head used up its on-time budget: turn it off, wait, then carry on."""
