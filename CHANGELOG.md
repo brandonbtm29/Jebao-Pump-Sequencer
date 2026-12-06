@@ -4,6 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [2.15.2] - 2026-12-06
+
 ### Added
 - **Pump safety limits, one list of every pump.** Settings → Pump safety → *Pump safety limits…* (also in the Rack
   tab, next to the pump you clicked) shows each pump with *Default*, *No limit* or *Run, then rest* and two boxes:
@@ -412,7 +414,8 @@ The working app before tracked releases.
 - Settings Folder option, so your login and pump settings can live in a synced folder and stay the same on every computer.
 - Double-click launchers for Windows and macOS.
 
-[Unreleased]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.1...HEAD
+[Unreleased]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.2...HEAD
+[2.15.2]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.1...v2.15.2
 [2.15.1]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.0...v2.15.1
 [2.15.0]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.14.1...v2.15.0
 [2.14.1]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.14.0...v2.14.1
