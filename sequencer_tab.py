@@ -776,6 +776,73 @@ class ChecksDialog(QDialog):
         return sq.checks_settings(out)
 
 
+class ResumeDialog(QDialog):
+    """Resume a failed or stopped run (a run history entry): says where each channel picks up."""
+
+    def __init__(self, host, record, parent=None):
+        super().__init__(parent)
+        self.host, self.record = host, record
+        name = record.get("name") or "the sequence"
+        self.setWindowTitle(f"Resume “{name}”")
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        data = record.get("resume") or {}
+        outcome = record.get("outcome", "stopped")
+        lay.addWidget(heading(f"Resume “{name}” where each channel stopped", 14))
+        lay.addWidget(
+            grey(
+                f"It {outcome}: {sq.history_text(record)}"
+                + (f"\n{record['why']}" if record.get("why") else ""),
+                12,
+            )
+        )
+        self.problem = None
+        lines = []
+        try:
+            steps = sq.normalize_all(data.get("steps") or [])
+            plan = host.plan_sequence(steps, name=name, checks=data.get("checks"), only=data.get("lanes"))
+            finished, pumped = sq.resume_state(data)
+            self.problem = sq.resume_problem(plan.flat, finished, pumped)
+            lines = sq.resume_lines(plan.flat, finished, pumped)
+        except (KeyError, TypeError, ValueError) as e:
+            self.problem = f"its saved state couldn't be read ({e})"
+        if host.run_active():
+            self.problem = self.problem or "another run is going on: wait for it to finish"
+        self.lbl_lines = QLabel("\n".join(lines))
+        self.lbl_lines.setStyleSheet("font-weight: 600;")
+        self.lbl_lines.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lay.addWidget(self.lbl_lines)
+        note = grey(
+            "Finished steps are skipped. A pumping step that was cut short pumps only what's left; a timer "
+            "that was cut short runs again in full, and a Wait for me asks again. Check the valves and lines "
+            "before you resume.",
+            12,
+        )
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        if self.problem:
+            why = QLabel(f"Can't resume: {self.problem}.")
+            why.setWordWrap(True)
+            why.setStyleSheet("color: #E5534B;")
+            lay.addWidget(why)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.btn_resume = buttons.addButton("Resume now", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.btn_resume.setStyleSheet(PRIMARY)
+        self.btn_resume.setEnabled(self.problem is None)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+
+def resumable(record):
+    """True for a run history entry that Resume can carry on."""
+    return bool(
+        record
+        and record.get("outcome") in ("failed", "stopped")
+        and (record.get("resume") or {}).get("steps")
+    )
+
+
 class ChannelsDialog(QDialog):
     """Before a run: which channels have samples. Unticked ones are left out of every step for
     this run (their doses, Wait for me and Sync steps); the sequence itself isn't changed."""
@@ -2891,7 +2958,14 @@ class SequencerTab(QWidget):
         self.btn_stop = QPushButton("Stop run…")
         self.btn_stop.setStyleSheet(DANGER)
         self.btn_stop.clicked.connect(self._stop_clicked)
-        for b in (self.btn_pause_all, self.btn_skip, self.btn_stop):
+        self.btn_resume = QPushButton("Resume where it stopped…")
+        self.btn_resume.setToolTip(
+            "Carry on this run where each channel stopped: finished steps are skipped, a step that was "
+            "cut short pumps only what's left."
+        )
+        self.btn_resume.setStyleSheet(PRIMARY)
+        self.btn_resume.clicked.connect(lambda: self.resume(self.host.seq_run.record()))
+        for b in (self.btn_pause_all, self.btn_skip, self.btn_stop, self.btn_resume):
             r1.addWidget(b)
         hl.addLayout(r1)
         self.rn_times = grey("", 12)
@@ -2948,10 +3022,18 @@ class SequencerTab(QWidget):
         self.rn_history = QListWidget()
         self.rn_history.setMaximumHeight(200)
         hist.addWidget(self.rn_history)
+        self.btn_resume_hist = QPushButton("Resume the run picked…")
+        self.btn_resume_hist.setToolTip(
+            "Carry on a failed or stopped run where each channel stopped (also after the app was closed)."
+        )
+        self.btn_resume_hist.setEnabled(False)
+        self.btn_resume_hist.clicked.connect(self._resume_picked)
+        self.rn_history.itemSelectionChanged.connect(self._history_picked)
+        hist.addWidget(self.btn_resume_hist)
         hist.addWidget(
             grey(
-                "Every run is kept with its times and what it delivered, so you can see where a stopped "
-                "run had got to (the runs file is in the log folder).",
+                "Every run is kept with its times, what it delivered and where each channel stopped, so a "
+                "failed or stopped run can be resumed (the runs file is in the log folder).",
                 11,
             )
         )
@@ -3006,6 +3088,7 @@ class SequencerTab(QWidget):
         self.rn_history.clear()
         for rec in runs:
             item = QListWidgetItem(f"{rec.get('name')}\n{sq.history_text(rec)}")
+            item.setData(Qt.ItemDataRole.UserRole, rec)
             delivered = rec.get("delivered") or {}
             tip = sq.history_text(rec)
             if rec.get("why"):
@@ -3021,9 +3104,29 @@ class SequencerTab(QWidget):
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             self.rn_history.addItem(item)
 
+    def _history_picked(self):
+        items = self.rn_history.selectedItems()
+        rec = items[0].data(Qt.ItemDataRole.UserRole) if items else None
+        self.btn_resume_hist.setEnabled(resumable(rec) and not self.host.run_active())
+
+    def _resume_picked(self):
+        items = self.rn_history.selectedItems()
+        rec = items[0].data(Qt.ItemDataRole.UserRole) if items else None
+        if resumable(rec):
+            self.resume(rec)
+
+    def resume(self, record):
+        """Ask, then carry on ``record`` (a run history entry) where each channel stopped."""
+        if not resumable(record):
+            return
+        dlg = ResumeDialog(self.host, record, self)
+        if dlg.exec() and self.host.resume_run(record):
+            self.refresh_running()
+
     def refresh_running(self):
         host = self.host
         run = host.seq_run
+        self._history_picked()  # Resume only while nothing runs
         self.rn_empty.setVisible(run is None)
         self.rn_header.setVisible(run is not None)
         for card in self.lane_cards.values():
@@ -3080,6 +3183,12 @@ class SequencerTab(QWidget):
         )
         self.btn_skip.setVisible(live and not stopping)
         self.btn_stop.setVisible(live and not stopping)
+        self.btn_resume.setVisible(
+            not live
+            and run.outcome in ("failed", "stopped")
+            and run.resumable is not None
+            and not host.run_active()
+        )
         for ln, card in self.lane_cards.items():
             card.show_state(run)
             card.setVisible(ln in used)

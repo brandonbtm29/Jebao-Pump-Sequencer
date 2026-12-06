@@ -1208,6 +1208,12 @@ class RunState:
         self.delivered = {}  # head label -> mL
         self.stopped_at = ""
         self.stopping = False  # set by the engine while it stops what's left
+        # For Resume (2.16): flat steps each lane finished (or skipped), and how much of a step's
+        # pumping each head did when it was cut short; ``resumable`` = steps, checks and lanes.
+        self.finished = set()  # (path, lane)
+        self.pumped = {}  # (path, lane, (did, ch)) -> fraction of the step's pumping done, 0-1
+        self.resumable = None
+        self.resumed = False
 
     # changes, from the engine
     def begin(self, lane, item, detail=""):
@@ -1224,6 +1230,8 @@ class RunState:
         key = (item.top, lane)
         if key not in self._todo:
             return
+        if outcome in (DONE, SKIPPED):
+            self.finished.add((item.path, lane))
         self._todo[key] -= 1
         self._mixed.setdefault(key, []).append(outcome)
         if outcome in (FAILED, STOPPED):
@@ -1263,7 +1271,11 @@ class RunState:
                     self.cells[key] = STOPPED if outcome == "stopped" else FAILED
             for ls in self.lanes.values():
                 if ls.status not in ("done", "idle"):
+                    pumping = ls.status == "pumping"
                     ls.status = "stopped"
+                    ls.detail = (
+                        f"{fmt_ml(ls.ml)} of it had gone in when it stopped" if pumping and ls.ml > 0 else ""
+                    )
 
     def add_delivered(self, label, ml, lane=None, background=False):
         if ml > 0:
@@ -1329,6 +1341,24 @@ class RunState:
             "cells": len(self.cells),
             "delivered": {k: round(v, 2) for k, v in self.delivered.items()},
             "left_out": list(getattr(self.plan, "left_out", None) or []),
+            **({"resumed": True} if self.resumed else {}),
+            **(
+                {"resume": self.resume_data()}
+                if self.outcome not in (None, "done") and self.resumable
+                else {}
+            ),
+        }
+
+    def resume_data(self):
+        """What Resume needs to carry on where each lane stopped (saved in the run history)."""
+        return {
+            **self.resumable,
+            "finished": [[list(path), lane] for path, lane in sorted(self.finished)],
+            "pumped": [
+                [list(path), lane, did, ch, round(f, 4)]
+                for (path, lane, (did, ch)), f in sorted(self.pumped.items())
+                if (path, lane) not in self.finished and f > 0
+            ],
         }
 
 
@@ -1377,6 +1407,71 @@ def load_history(path, limit=20):
     return out
 
 
+# --- resuming a run that stopped part way (2.16) -----------------------------------------------
+
+RESUME_DONE = 0.995  # a step's pumping this far done counts as finished
+
+
+def resume_state(data):
+    """(finished, pumped) from a run history entry's "resume": {(path, lane)} and
+    {(path, lane, (did, ch)): fraction pumped}."""
+    finished, pumped = set(), {}
+    for path, lane in data.get("finished") or []:
+        finished.add((tuple(int(x) for x in path), int(lane)))
+    for path, lane, did, ch, f in data.get("pumped") or []:
+        pumped[(tuple(int(x) for x in path), int(lane), (str(did), int(ch)))] = float(f)
+    return finished, pumped
+
+
+def scaled(step, fraction):
+    """A pumping step with only ``fraction`` of its amount (what's left of one cut short)."""
+    out = dict(step)
+    if step["kind"] == "dose" and step["by"] == "time":
+        out["seconds"] = step["seconds"] * fraction
+    else:
+        out["volume"] = step["volume"] * fraction
+    return out
+
+
+def resume_points(flat, finished, pumped):
+    """Where each lane picks up: {lane: (Flat or None when it had finished, {head: pumped})}."""
+    out = {}
+    for lane in sorted({ln for it in flat for ln in it.lanes}):
+        first = next((it for it in flat if lane in it.lanes and (it.path, lane) not in finished), None)
+        part = {}
+        if first is not None:
+            part = {key: f for (path, ln, key), f in pumped.items() if path == first.path and ln == lane}
+        out[lane] = (first, part)
+    return out
+
+
+def resume_problem(flat, finished, pumped):
+    """Why a run can't be resumed from this state, or None (its sub-sequences changed since)."""
+    known = {(it.path, ln) for it in flat for ln in it.lanes}
+    if not finished <= known or not {(p, ln) for p, ln, _k in pumped} <= known:
+        return "the sequence it ran has changed since (a sub-sequence in it was edited)"
+    return None
+
+
+def resume_lines(flat, finished, pumped):
+    """One line per lane for the Resume window, e.g. "CH4: step 5 · Dose 20 mL · 16.7 mL of 20 mL left"."""
+    lines = []
+    for lane, (item, part) in resume_points(flat, finished, pumped).items():
+        if item is None:
+            lines.append(f"CH{lane}: had finished its steps")
+            continue
+        text = f"CH{lane}: picks up at step {item.top + 1} · {title(item.step)}"
+        step = item.step
+        if part and step["kind"] in PUMPING:
+            left = 1.0 - max(part.values())
+            if step["kind"] == "dose" and step["by"] == "time":
+                text += f" · {fmt_time(step['seconds'] * left)} of {fmt_time(step['seconds'])} left"
+            else:
+                text += f" · {fmt_ml(step['volume'] * left)} of {fmt_ml(step['volume'])} left"
+        lines.append(text)
+    return lines
+
+
 def history_text(rec):
     """'Tue 28 Oct 15:30 · 3 h 32 min · done' or '… · stopped at step 3 (CH2)'."""
     try:
@@ -1391,6 +1486,8 @@ def history_text(rec):
             text += f" ({rec['skipped']} skipped)"
     else:
         text += outcome + (f" at {rec['stopped_at']}" if rec.get("stopped_at") else "")
+    if rec.get("resumed"):
+        text += " (resumed)"
     return text
 
 

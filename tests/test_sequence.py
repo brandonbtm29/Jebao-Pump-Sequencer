@@ -516,3 +516,22 @@ def test_older_steps_and_sub_sequences_follow_the_channels_picked():
     p = sq.plan(steps, ctx(rates={"A": 1.0}, saved={"Elute": elute}), only=[2])
     assert [(f.path, f.lanes) for f in p.flat] == [((0,), (2,)), ((1,), (2,)), ((2, 0), (2,))]
     assert p.total_s == pytest.approx(120)
+
+
+def test_resume_helpers():
+    step = {**sq.new_step("staccato", heads=[["A", 1]]), "volume": 10, "burst": 1, "gap": 60}
+    assert sq.scaled(step, 0.334)["volume"] == pytest.approx(3.34) and sq.scaled(step, 0.5)["burst"] == 1
+    timed = {**sq.new_step("dose", heads=[["A", 1]]), "by": "time", "seconds": 60}
+    assert sq.scaled(timed, 0.25)["seconds"] == 15
+    flat = [sq.Flat((0,), step, (1, 2)), sq.Flat((1,), timed, (1,))]
+    finished = {((0,), 2)}
+    pumped = {((0,), 1, ("A", 1)): 0.6}
+    assert sq.resume_problem(flat, finished, pumped) is None
+    assert sq.resume_problem(flat, {((7,), 1)}, {}) is not None  # a step it no longer has
+    points = sq.resume_points(flat, finished, pumped)
+    assert points[1][0].path == (0,) and points[1][1] == {("A", 1): 0.6}
+    assert points[2] == (None, {})
+    lines = sq.resume_lines(flat, finished, pumped)
+    assert lines[0].endswith("4 mL of 10 mL left") and lines[1] == "CH2: had finished its steps"
+    data = {"finished": [[[0], 2]], "pumped": [[[0], 1, "A", 1, 0.6]]}
+    assert sq.resume_state(data) == (finished, pumped)

@@ -5,10 +5,16 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ## [Unreleased]
 
 ### Added
+- **Resume a run where each channel stopped.** After a run fails or is stopped, *Resume where it stopped…* on the
+  Running page (or *Resume the run picked…* under Recent runs, also after the app was closed) shows where each channel
+  picks up, e.g. "CH4: picks up at step 5 · Dose 20 mL · 16.7 mL of 20 mL left", and carries on from there: finished
+  steps are skipped, a pumping step that was cut short pumps only what's left, a timer that was cut short runs again,
+  and a Wait for me asks again. The run history now keeps what each channel finished and how much of a step went in.
 - **Clearer staccato progress.** While a staccato step runs, each channel says which burst each head is on (*burst 3
   of 10, pumping* or *burst 3 of 10 done, next in 0:42*) and shows *BETWEEN BURSTS*; the progress grid shows *▶ 3/10*;
   Manual tab tiles show *Burst 4/10 · 0:05 left* or *3/10 done · next 0:42*; and the log has a line per burst. A head
   between bursts keeps its channel for its next burst.
+- A stopped channel's card says how much of its step had gone in.
 
 ## [2.15.3] - 2026-12-06
 

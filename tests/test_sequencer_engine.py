@@ -631,6 +631,118 @@ def test_a_staccato_step_shows_which_burst_each_head_is_at(pumps, qt_loop, caplo
     assert window.burst_info == {}  # cleared when the step ends
 
 
+def stop_after(window, seconds):
+    async def during(task):
+        await asyncio.sleep(seconds)
+        window.stop_run("the test stopped it")
+
+    return during
+
+
+def test_a_stopped_run_resumes_where_each_channel_stopped(pumps, qt_loop, caplog):
+    window, sent, _ = pumps
+    _, loop = qt_loop
+    steps = [
+        {**sq.new_step("review", lanes=[1, 2]), "label": "Close bypass"},  # 1: answered below
+        dose([["A", 1]], 0.3),  # 2: CH1, finishes
+        dose([["A", 2]], 0.3),  # 3: CH2, finishes
+        dose([["B", 1], ["B", 2]], 2.0),  # 4: 2 s on both, cut short
+        dose([["A", 1], ["A", 2]], 0.3),  # 5: not reached
+    ]
+
+    async def during(task):
+        await until(lambda: any(window._ch_review_events.get(ch) for ch in (1, 2)))
+        window.approve_channel(1)
+        window.approve_channel(2)
+        await until(lambda: (window.run_state("B", 1) or ("",))[0] == "running")
+        await asyncio.sleep(0.8)  # B1 and B2 about 0.8 s into their 2 s
+        window.stop_run("the test stopped it")
+
+    assert run(loop, window, steps, during=during) == "cancelled"
+    rec = window.seq_run.record()
+    assert rec["outcome"] == "stopped" and "resume" in rec
+    finished, pumped = sq.resume_state(rec["resume"])
+    assert {((0,), 1), ((0,), 2), ((1,), 1), ((2,), 2)} <= finished
+    assert ((3,), 1) not in finished and ((3,), 2) not in finished
+    assert pumped[((3,), 1, ("B", 1))] == pytest.approx(0.45, abs=0.15)
+    lines = sq.resume_lines(window.seq_run.flat, finished, pumped)
+    assert lines[0].startswith("CH1: picks up at step 4 · Dose 2 mL") and "mL of 2 mL left" in lines[0]
+
+    sent.clear()
+    caplog.clear()
+
+    async def go():
+        window.seq_run = None
+        started = time.monotonic()
+        outcome = await window._async_run_sequence("test", rec["resume"]["steps"], resume=rec["resume"])
+        return outcome, time.monotonic() - started
+
+    with caplog.at_level("INFO", logger="JebaoGUI"):
+        outcome, took = loop.run_until_complete(go())
+    assert outcome == "done"
+    assert "=== Resuming “test” where each channel stopped ===" in caplog.text
+    assert "Waiting for you" not in caplog.text  # the Wait for me was answered before
+    assert offs_and_ons(sent, "A", 2) == [True, False]  # only step 5 on CH2 (step 3 had finished)
+    assert offs_and_ons(sent, "B", 1)[0] is True and "(what was left:" in caplog.text
+    assert took < 2.0 + 0.3  # the rest of the 2 s dose, then 0.3 s: not the whole 2 s again
+    assert window.seq_run.record()["resumed"] is True and "resume" not in window.seq_run.record()
+
+
+def test_a_run_waiting_for_you_resumes_at_that_wait(pumps, qt_loop):
+    window, sent, _ = pumps
+    _, loop = qt_loop
+    steps = [
+        dose([["A", 1]], 0.2),
+        {**sq.new_step("review", lanes=[1]), "label": "Swap the tube"},
+        dose([["A", 1]], 0.2),
+    ]
+
+    async def during(task):
+        await until(lambda: bool(window._ch_review_events.get(1)))
+        window.stop_run("the test stopped it")
+
+    run(loop, window, steps, during=during)
+    rec = window.seq_run.record()
+    finished, pumped = sq.resume_state(rec["resume"])
+    assert sq.resume_lines(window.seq_run.flat, finished, pumped) == [
+        "CH1: picks up at step 2 · Wait for me · Swap the tube"
+    ]
+
+    from sequencer_tab import ResumeDialog, resumable
+
+    tab = window.sequencer_tab
+    tab.refresh_running()
+    assert not tab.btn_resume.isHidden() and resumable(rec)
+    dlg = ResumeDialog(window, rec, tab)
+    assert "CH1: picks up at step 2" in dlg.lbl_lines.text() and dlg.btn_resume.isEnabled()
+    dlg.reject()
+    queue, paused = list(window.sequence_queue), window.queue_paused
+    try:
+        assert window.resume_run(rec)
+        assert (
+            window.sequence_queue[0]["resume"] == rec["resume"] and window.sequence_queue[0]["name"] == "test"
+        )
+    finally:
+        window.sequence_queue[:] = queue
+        window.queue_paused = paused
+        window._run_one = False
+
+
+def test_stopping_between_bursts_clears_them_and_says_what_went_in(pumps, qt_loop):
+    window, sent, _ = pumps
+    _, loop = qt_loop
+    step = {**sq.new_step("staccato", heads=[["A", 1]]), "volume": 3, "burst": 1, "gap": 5}
+
+    async def during(task):
+        await until(lambda: (window.run_state("A", 1) or ("",))[0] == "between")
+        window.stop_run("the test stopped it")
+
+    run(loop, window, [step], during=during)
+    assert window.burst_info == {} and window.run_state("A", 1) is None
+    ls = window.seq_run.lanes[1]
+    assert ls.status == "stopped" and ls.detail == "1 mL of it had gone in when it stopped"
+
+
 def test_a_head_waits_for_an_off_that_is_still_being_retried(guarded, qt_loop, monkeypatch, caplog):
     # 2026-12-06: the cloud timed out on JP4 · CH2's OFF; the next step's head in that channel failed
     # the run at once, though the guard's retry got the OFF through 20 s later.

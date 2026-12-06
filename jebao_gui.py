@@ -883,6 +883,7 @@ class JebaoPumpGUI(QMainWindow):
         self.cloud_devices = []
 
         self.sequence_queue = []  # [{"name", "data": steps}], run one after another
+        self._resume_pumped = {}  # (path, lane, head) -> share already pumped, for a resumed run
         self.current_running_sequence = None
         self.sequence_task = None
         self.queue_paused = False  # the next queued run waits until this is False
@@ -2262,9 +2263,10 @@ class JebaoPumpGUI(QMainWindow):
             steps, self.plan_context(), name=name, with_limit=with_limit, checks=checks, only=only
         )
 
-    def enqueue(self, name, steps, front=False, checks=None, lanes=None):
+    def enqueue(self, name, steps, front=False, checks=None, lanes=None, resume=None):
         """Add a sequence to the queue (``front``: next) with its checks and, if not all of
-        them, the channels to run (``lanes``). False if it has no steps."""
+        them, the channels to run (``lanes``). ``resume``: carry on a run that stopped (a run
+        history entry's "resume"). False if it has no steps."""
         steps = sequence.normalize_all(steps)
         if not steps:
             logger.warning("Nothing to run: the sequence has no steps.")
@@ -2275,6 +2277,8 @@ class JebaoPumpGUI(QMainWindow):
             "checks": sequence.checks_settings(checks),
             "lanes": sorted({int(ln) for ln in lanes}) if lanes else None,
         }
+        if resume:
+            item["resume"] = resume
         if front:
             self.sequence_queue.insert(0, item)
         else:
@@ -2408,6 +2412,7 @@ class JebaoPumpGUI(QMainWindow):
                     seq_item.get("data") or [],
                     checks=seq_item.get("checks"),
                     lanes=seq_item.get("lanes"),
+                    resume=seq_item.get("resume"),
                 )
             )
             outcome = await self.sequence_task
@@ -2428,6 +2433,24 @@ class JebaoPumpGUI(QMainWindow):
                 "in the Sequencer tab to start the next one."
             )
             self.refresh_queue_ui()
+
+    def resume_run(self, record):
+        """Carry on a failed or stopped run (a run history entry) where each lane stopped:
+        it goes to the front of the queue and starts now, even if the queue is paused."""
+        data = record.get("resume") or {}
+        if not data.get("steps"):
+            return False
+        if not self.enqueue(
+            record.get("name") or "Untitled sequence",
+            data["steps"],
+            front=True,
+            checks=data.get("checks"),
+            lanes=data.get("lanes"),
+            resume=data,
+        ):
+            return False
+        self.run_next_now()
+        return True
 
     def run_next_now(self):
         """Start the first queued run even though the queue is paused (the rest stay paused)."""
@@ -2450,8 +2473,14 @@ class JebaoPumpGUI(QMainWindow):
         if tab is not None:
             tab.refresh_queue()
 
-    async def _async_run_sequence(self, seq_name, seq_data, call_stack=None, checks=None, lanes=None):
+    async def _async_run_sequence(
+        self, seq_name, seq_data, call_stack=None, checks=None, lanes=None, resume=None
+    ):
         """Run a sequence: each lane (CH1–CH4) goes through its own steps, side by side.
+
+        ``resume`` (a run history entry's "resume") carries on where a failed or stopped run
+        left off: finished steps are skipped, a pumping step cut short pumps only what's left,
+        a timer cut short runs again, and a Wait for me asks again.
 
         Returns "done", "failed" (a step failed, e.g. a pump wouldn't turn on, and the rest
         was stopped) or "stopped" (a head was cancelled in the Manual tab). Stop run and
@@ -2462,6 +2491,20 @@ class JebaoPumpGUI(QMainWindow):
         self._run_checks = sequence.checks_settings(checks)
         plan = self.plan_sequence(steps, name=seq_name, checks=self._run_checks, only=lanes)
         run = sequence.RunState(seq_name, steps, plan.flat, plan=plan)
+        run.resumable = {
+            "steps": sequence.to_saved_all(steps),
+            "checks": dict(self._run_checks),
+            "lanes": sorted(lanes) if lanes else None,
+        }
+        finished, pumped = sequence.resume_state(resume) if resume else (set(), {})
+        if resume:
+            run.resumed = True
+            for item in plan.flat:
+                for ln in item.lanes:
+                    if (item.path, ln) in finished:
+                        run.end(ln, item, sequence.DONE)  # counts as done: skipped below
+            run.pumped.update({k: f for k, f in pumped.items() if k[:2] not in finished})
+        self._resume_pumped = dict(run.pumped)  # what _run_head takes off a step cut short
         self.seq_run = run
         self._run_id = uuid.uuid4().hex[:10]
         self._review_remote = {}
@@ -2480,6 +2523,11 @@ class JebaoPumpGUI(QMainWindow):
         self._ch_current = {}
         self._skip = {}
         self._sync_points = {}
+        for item in plan.flat:  # a Sync a lane had passed before a resume: it has arrived
+            if item.step["kind"] == "sync":
+                for ln in item.lanes:
+                    if (item.path, ln) in finished:
+                        self._sync_points.setdefault(item.path, sequence.SyncPoint(item.lanes)).arrive(ln)
         self._run_problem = None
         for ch in set(lanes) | set(self._ch_paused):
             self._ch_paused[ch] = False
@@ -2487,12 +2535,17 @@ class JebaoPumpGUI(QMainWindow):
         for check in plan.checks:
             if check.level == "error":
                 logger.warning(f"[{seq_name}] {check.text}")
-        logger.info(
-            f"=== Starting “{seq_name}”: {len(steps)} step{'s' if len(steps) != 1 else ''} on "
-            f"{sequence.lanes_text(lanes)}, about {sequence.fmt_time(plan.total_s)}"
-            + (f" ({sequence.lanes_text(plan.left_out)} left out: no samples)" if plan.left_out else "")
-            + " ==="
-        )
+        if resume:
+            logger.info(f"=== Resuming “{seq_name}” where each channel stopped ===")
+            for line in sequence.resume_lines(plan.flat, finished, pumped):
+                logger.info(f"    {line}")
+        else:
+            logger.info(
+                f"=== Starting “{seq_name}”: {len(steps)} step{'s' if len(steps) != 1 else ''} on "
+                f"{sequence.lanes_text(lanes)}, about {sequence.fmt_time(plan.total_s)}"
+                + (f" ({sequence.lanes_text(plan.left_out)} left out: no samples)" if plan.left_out else "")
+                + " ==="
+            )
         self._lane_tasks = {ch: asyncio.create_task(self._run_lane(ch, run)) for ch in lanes}
         outcome, why = "done", ""
         try:
@@ -2581,7 +2634,7 @@ class JebaoPumpGUI(QMainWindow):
         the lane goes on; anything else that stops a step stops the run."""
         me = asyncio.current_task()
         background = self._ch_running_tasks[ch]
-        for item in [it for it in run.flat if ch in it.lanes]:
+        for item in [it for it in run.flat if ch in it.lanes and (it.path, ch) not in run.finished]:
             while self._ch_paused.get(ch, False):  # paused between steps
                 await asyncio.sleep(0.1)
             self._skip.pop(ch, None)
@@ -2709,19 +2762,34 @@ class JebaoPumpGUI(QMainWindow):
         step = item.step
         label = self.head_label(did, ch)
         rate = self._head_rate(did, ch)
-        pattern = sequence.pump_pattern(step, rate)
-        if pattern is None:
+        full = sequence.pump_pattern(step, rate)
+        if full is None:
             raise RuntimeError(f"{label} has no flow rate. Calibrate it first.")
+        full_s = sum(s for what, s in full if what == "pump")
+        before = self._resume_pumped.pop((item.path, lane, key), 0.0)  # resumed: done already
+        if before >= sequence.RESUME_DONE:
+            return  # (all but a drop of it went in before)
+        pattern = sequence.pump_pattern(sequence.scaled(step, 1.0 - before), rate) if before else full
         bursts = sum(1 for what, _ in pattern if what == "pump")
         pumping = sum(s for what, s in pattern if what == "pump")
         where = f"CH{lane} · step {item.top + 1}"
+        pumped = [0.0]
+
+        def note_pumped(seconds):
+            pumped[0] += seconds
+            if full_s > 0:
+                run.pumped[(item.path, lane, key)] = min(1.0, before + pumped[0] / full_s)
+
         if self.head_busy((did, ch)):  # a background step or a manual dose still has it
             logger.info(f"[{where}] Waiting for {label} to finish what it is doing first.")
             if not background:
                 run.lanes[lane].detail = f"waiting for {label} to be free"
             while self.head_busy((did, ch)):
                 await asyncio.sleep(0.1)
-        logger.info(f"[{where}] {sequence.describe(step)} on {label}: motor on {sequence.fmt_time(pumping)}.")
+        rest = f" (what was left: {100 * (1 - before):.0f}% of it)" if before else ""
+        logger.info(
+            f"[{where}] {sequence.describe(step)} on {label}: motor on {sequence.fmt_time(pumping)}{rest}."
+        )
         ls = run.lanes[lane]
         key = (did, ch)
         staccato = bursts > 1
@@ -2749,6 +2817,8 @@ class JebaoPumpGUI(QMainWindow):
                 try:
                     await self._timed_run(did, ch, seconds, meter=meter, lane=lane)
                 finally:
+                    if meter:
+                        note_pumped(meter[0])
                     if rate and meter:
                         run.add_delivered(label, meter[0] * rate / 60.0, lane=lane, background=background)
         finally:
