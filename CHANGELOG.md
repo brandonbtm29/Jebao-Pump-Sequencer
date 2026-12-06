@@ -4,6 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [2.15.1] - 2026-12-06
+
 ### Added
 - **Settings → Pump safety says what the limit means**: under the two numbers, a line such as *A head that pumps
   nonstop runs 30 min, then rests 10 min*. For 30 min on and 10 min of rest, enter **30 min in any 35 min**.
@@ -398,7 +400,8 @@ The working app before tracked releases.
 - Settings Folder option, so your login and pump settings can live in a synced folder and stay the same on every computer.
 - Double-click launchers for Windows and macOS.
 
-[Unreleased]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.0...HEAD
+[Unreleased]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.1...HEAD
+[2.15.1]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.0...v2.15.1
 [2.15.0]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.14.1...v2.15.0
 [2.14.1]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.14.0...v2.14.1
 [2.14.0]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.13.1...v2.14.0
