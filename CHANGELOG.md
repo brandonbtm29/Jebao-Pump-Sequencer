@@ -4,6 +4,25 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [2.17.0] - 2026-12-20
+
+### Added
+- **Local mode: run the pumps with no internet.** The computer wired to the pumps' router can stand in for the Jebao
+  cloud: tick *Local mode* under Settings → Pump connection on that computer. The pumps then sign in to it instead of
+  the cloud, and the app runs every pump through it. Commands reach a pump in well under a second (through the cloud
+  they took from 1 to 20 s), and each one is confirmed by the pump. The router must send `usapi.gizwits.com` and
+  `usm2m.gizwits.com` to that computer (two DNS entries); while it does, the pumps can't reach the Jebao cloud, so
+  other computers can't run them. Local mode is set per computer, and every other computer keeps using the cloud.
+  Both kinds of pump work. The older ones (firmware 4.1.2) only run their motors while they are signed in to a
+  cloud, and being signed in to this computer is enough. The newer ones (4.1.4) need their sign-in reply from the
+  Jebao cloud once: the app fetches it over its own internet the first time and keeps it in the settings folder.
+  A pump that checks for new firmware is always told there is none.
+- The status bar says *Pumps: 10/10 online (local)* in local mode, Settings shows how many pumps are signed in, and
+  Copy Diagnostics says which connection is in use.
+
+### Fixed
+- A pump known only by its ID (no name from the cloud yet) no longer makes the Rack tab fail to draw; its ID is shown.
+
 ## [2.16.0] - 2026-12-06
 
 ### Added
@@ -436,7 +455,8 @@ The working app before tracked releases.
 - Settings Folder option, so your login and pump settings can live in a synced folder and stay the same on every computer.
 - Double-click launchers for Windows and macOS.
 
-[Unreleased]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.16.0...HEAD
+[Unreleased]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.17.0...HEAD
+[2.17.0]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.16.0...v2.17.0
 [2.16.0]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.3...v2.16.0
 [2.15.3]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.2...v2.15.3
 [2.15.2]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.1...v2.15.2

@@ -2,6 +2,9 @@
 # Jebao account login and pump settings (see examples/ for the format)
 secrets.json
 jebao_config.json
+# Local mode: saved sign-in replies of the newer pumps, and the last pump list (settings folder)
+local_cloud_signin.json
+pump_list.json
 # Per-machine pointer to the settings folder
 settings_location.json
 # Per-copy record of the desktop shortcut the app made

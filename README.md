@@ -105,6 +105,29 @@ Each time it starts, the app asks GitHub for the latest release (a normal web re
 
 This needs a copy made with `git clone` and Git installed. A ZIP download can't update itself; the app links to the release page instead. You can also update by hand with `git pull` and `pip install -e .`.
 
+## Local mode: no internet needed
+
+The pumps normally take their commands from the Jebao cloud, so the app needs both its own internet and the pumps'.
+In local mode, the computer wired to the pumps' router stands in for that cloud: the pumps sign in to it, and the app
+runs them directly. Commands reach a pump in well under a second, and each one is confirmed by the pump.
+
+To set it up:
+
+1. On the pumps' router, add two DNS entries that send `usapi.gizwits.com` and `usm2m.gizwits.com` to the computer's
+   address on that router (in the lab, `192.168.8.10`). On a GL.iNet router this is under Network → DNS → Edit Hosts.
+2. On that computer, open **Settings → Pump connection**, tick **Local mode**, check the address and press OK.
+3. Restart the pumps' Wi-Fi (or the router) so they sign in again. They show as online within a few minutes; Settings
+   shows how many have signed in.
+
+Good to know:
+
+- Local mode is set on one computer only. While the router sends the pumps there, they can't reach the Jebao cloud,
+  so no other computer (and not the phone app) can run them.
+- The newer pumps (firmware 4.1.4) need their sign-in reply from the Jebao cloud once. The app fetches it over its own
+  internet the first time each pump signs in, and keeps it in the settings folder (`local_cloud_signin.json`).
+- A pump that checks for new firmware is told there is none, so local mode never updates a pump.
+- To go back to the cloud, untick Local mode and remove the two DNS entries from the router.
+
 ## Discord notifications
 
 1. In Discord, make a channel for the lab (a private one is best), then open **Server Settings → Integrations → Webhooks → New Webhook**. Pick that channel and press **Copy Webhook URL**.
@@ -160,9 +183,11 @@ You don't need to write either file yourself. The app creates them when you save
 
 ```
  Jebao Pump Sequencer ──HTTPS──▶ Gizwits cloud (usapi.gizwits.com) ──▶ pumps on Wi-Fi
+ Local mode:  pumps on the lab router ──▶ this computer (sign-in on port 80, MQTT on port 1883) ◀── the app
 ```
 
-Once a Jebao pump is on Wi-Fi it only takes commands from the cloud service behind the Jebao app (Gizwits). The app logs in with your account, lists the pumps bound to it, and turns channels on and off with commands like `{"attrs": {"channe1": true}}`. "channe" is the API's own spelling.
+Once a Jebao pump is on Wi-Fi it takes its commands from the cloud service behind the Jebao app (Gizwits), or, in
+local mode, from this computer standing in for it (see [Local mode](#local-mode-no-internet-needed)). The app logs in with your account, lists the pumps bound to it, and turns channels on and off with commands like `{"attrs": {"channe1": true}}`. "channe" is the API's own spelling.
 
 A dose of *V* mL turns the channel on, waits *V ÷ flow rate* minutes, then turns it off. Flow rates come from calibration.
 
@@ -172,7 +197,7 @@ Automatic calibration runs each head until about the chosen volume has reached t
 
 - **Accuracy depends on calibration and the network.** Doses are timed on/off commands, so a slow cloud round trip makes a dose slightly longer or shorter. Recalibrate when you change tubing.
 - **If the app or the internet stops mid-dose, the pump can keep running**, because the off command never arrives. Stop it with the pump's own button or the phone app.
-- **No local control.** If the Jebao cloud is down, the app can't reach the pumps.
+- **Without local mode, the app needs the Jebao cloud.** If the cloud is down, only local mode can reach the pumps.
 - **Adding new pumps to Wi-Fi** still needs the phone app. See [`docs/provisioning-research.md`](docs/provisioning-research.md) for the plan to automate it.
 - Changes and fixes for each version are listed in the [CHANGELOG](CHANGELOG.md).
 
