@@ -1,6 +1,6 @@
 """Jebao Pump Sequencer: PyQt6 app that drives Jebao dosing pumps through the Gizwits cloud API."""
 
-__version__ = "2.16.0"
+__version__ = "2.17.0"
 
 import os
 import sys
@@ -44,6 +44,7 @@ import discord_notify
 import eventlog
 import lab_cards
 import lab_manager
+import local_cloud
 import netwatch
 import pump_safety
 import pumpguard
@@ -69,6 +70,7 @@ import asyncio
 import collections
 import contextlib
 import html
+import ipaddress
 import json
 import logging
 import re
@@ -180,6 +182,12 @@ class _LabBridge(QObject):
     pressed = pyqtSignal(object)
 
 
+class _LocalBridge(QObject):
+    """Tells the main thread that a pump connected, dropped or changed heads (local_cloud's thread)."""
+
+    changed = pyqtSignal()
+
+
 class ChannelBusy(RuntimeError):
     """A head may not turn on: another head is pumping into the same channel (CH number)."""
 
@@ -228,6 +236,12 @@ class GUILogHandler(logging.Handler):
 # --- Cloud API Configuration ---
 APP_ID = "c3703c4888ec4736a3a0d9425c321604"
 DOMAIN = "usapi.gizwits.com"
+# Local mode (local_cloud.py): this computer stands in for the Jebao cloud on the pumps' router, whose
+# DNS sends usapi.gizwits.com and usm2m.gizwits.com here. Set per computer (Settings → Pump connection).
+LOCAL_CLOUD_HOST = "192.168.8.10"
+SIGNIN_FILE = "local_cloud_signin.json"  # the newer pumps' saved sign-in replies (settings folder)
+PUMP_LIST_FILE = "pump_list.json"  # the last pump list the cloud gave (settings folder), for local mode
+_PUMP_LIST_KEYS = ("did", "dev_alias", "product_key", "product_name", "mac", "remark")
 # Seconds to wait for the cloud before giving up on a request, so a stalled
 # connection can't hold up a dose or the emergency stop indefinitely.
 REQUEST_TIMEOUT = 10
@@ -411,6 +425,41 @@ def diagnostics_text(window=None):
         extra=extra,
     )
     return scrub_private(text, private)
+
+
+def local_cloud_settings(config, computer=None):
+    """This computer's local mode: {"enabled", "host"}. Kept per computer in the shared settings,
+    since only the computer wired to the pumps' router can be their cloud."""
+    computer = computer or eventlog.computer_name()
+    entry = (config.data.get("local_cloud") or {}).get("computers", {}).get(computer) or {}
+    return {"enabled": bool(entry.get("enabled", False)), "host": str(entry.get("host") or LOCAL_CLOUD_HOST)}
+
+
+def set_local_cloud_settings(config, enabled, host, computer=None):
+    computer = computer or eventlog.computer_name()
+    computers = config.data.setdefault("local_cloud", {}).setdefault("computers", {})
+    computers[computer] = {"enabled": bool(enabled), "host": host}
+
+
+def save_pump_list(devices, folder):
+    """Keep the cloud's pump list (names, products; never the passcodes) for local mode."""
+    keep = [{k: d[k] for k in _PUMP_LIST_KEYS if k in d} for d in devices if d.get("did")]
+    path = os.path.join(folder, PUMP_LIST_FILE)
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(keep, f, indent=1)
+        os.replace(path + ".tmp", path)
+    except OSError as e:
+        logger.debug(f"Couldn't save the pump list: {e}")
+
+
+def load_pump_list(folder):
+    try:
+        with open(os.path.join(folder, PUMP_LIST_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [d for d in data if isinstance(d, dict) and d.get("did")] if isinstance(data, list) else []
 
 
 def check_updates_on_start(config):
@@ -771,6 +820,27 @@ class SettingsDialog(QDialog):
         )
         layout.addRow("Discord:", btn_discord)
 
+        layout.addRow(QLabel("<b>Pump connection</b>"))
+        local = local_cloud_settings(self.config)
+        self.chk_local = QCheckBox("Local mode: run the pumps' cloud on this computer (no internet needed)")
+        self.chk_local.setChecked(local["enabled"])
+        self.chk_local.setToolTip(
+            "The pumps sign in to this computer instead of the Jebao cloud, and the app controls them "
+            "directly. Only on the computer wired to the pumps' router, and only one computer at a time."
+        )
+        layout.addRow(self.chk_local)
+        self.local_host = QLineEdit(local["host"])
+        self.local_host.setToolTip("This computer's address on the pumps' router (its cable to the router).")
+        layout.addRow("Address on the pumps' router:", self.local_host)
+        status = getattr(parent, "local_status_text", lambda: "")()
+        self.lbl_local = QLabel(
+            "Set on this computer only. The pumps' router must send usapi.gizwits.com and usm2m.gizwits.com "
+            "to that address (DNS entries); while it does, the pumps can't reach the Jebao cloud, so other "
+            "computers can't run them." + (f"<br><b>{html.escape(status)}</b>" if status else "")
+        )
+        self.lbl_local.setWordWrap(True)
+        layout.addRow("", self.lbl_local)
+
         layout.addRow(QLabel("<b>Pump safety</b>"))
         guard = self.config.data.get("guard", {})
         # How long each pump may run before it rests: its own window (pump_safety.py), one row per pump.
@@ -830,6 +900,13 @@ class SettingsDialog(QDialog):
         self._show_limits()
 
     def accept(self):
+        host = self.local_host.text().strip() or LOCAL_CLOUD_HOST
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            QMessageBox.warning(self, "Settings", f"{host!r} isn't an address like 192.168.8.10.")
+            return
+        set_local_cloud_settings(self.config, self.chk_local.isChecked(), host)
         self.secrets.data["username"] = self.user_input.text().strip()
         self.secrets.data["password"] = self.pass_input.text()
         self.secrets.save()
@@ -924,6 +1001,12 @@ class JebaoPumpGUI(QMainWindow):
         )
         self.guard.on_stopped = self._guard_stopped
         self.guard.on_over_limit = self._guard_over_limit
+        # Local mode (local_cloud.py): this computer runs the pumps' cloud (Settings → Pump connection)
+        self.local = None  # the LocalCloud while it runs
+        self.local_error = ""  # why it couldn't start
+        self._local_bridge = _LocalBridge()
+        self._local_bridge.changed.connect(self._local_changed)
+        self._local_refresh_pending = False
 
         # Per sequence lane, keyed by CH number (CH1–4 in Stack A, CH5–8 in Stack B, …)
         self._ch_paused = {}
@@ -959,6 +1042,7 @@ class JebaoPumpGUI(QMainWindow):
 
         logger.info("Jebao SPE GUI Initialized (Cloud Mode).")
 
+        QTimer.singleShot(50, self.start_local_cloud)  # local mode, if this computer has it on
         if self.secrets.data.get("username") and self.secrets.data.get("password"):
             QTimer.singleShot(100, lambda: self._start_task(self.login_and_fetch))
 
@@ -1226,6 +1310,7 @@ class JebaoPumpGUI(QMainWindow):
         if then:
             QTimer.singleShot(0, lambda: then(dlg))
         if dlg.exec():
+            self.start_local_cloud()  # on, off or a new address, as just set
             asyncio.create_task(self.login_and_fetch())
 
     # --- version label and update check ------------------------------------------------------
@@ -1346,6 +1431,7 @@ class JebaoPumpGUI(QMainWindow):
             self.discord.close(timeout=2.0)  # what's left to tell Discord, briefly
             self._publish_lab()
             self.lab.stop(timeout=3.0)
+            self.stop_local_cloud()  # after every OFF went through (busy_reason was empty)
             event.accept()
             return
         event.ignore()
@@ -1369,7 +1455,9 @@ class JebaoPumpGUI(QMainWindow):
         for i in range(40):  # up to 20 s for every OFF to go through and be confirmed
             if not self.guard.pending(all_=True):
                 break
-            if i % 10 == 9 and self.cloud_token:
+            if i % 10 == 9 and self.local_mode():
+                await self.refresh_local(quiet=True)  # read the pumps' reports again now
+            elif i % 10 == 9 and self.cloud_token:
                 await self.fetch_devices(quiet=True)  # read the pumps' reports again now
             await asyncio.sleep(0.5)
         pending = self.guard.pending(all_=True)
@@ -1418,6 +1506,13 @@ class JebaoPumpGUI(QMainWindow):
         online = sum(1 for d in self.cloud_devices if d.get("is_online", False))
         extra = {
             "Jebao cloud": "logged in" if self.cloud_token else "not logged in",
+            "Pump connection": (
+                f"local mode ({len(self.local.pumps())} signed in here)"
+                if self.local_mode()
+                else f"local mode, not running ({self.local_error})"
+                if self.local_error
+                else "Jebao cloud"
+            ),
             "Pumps on the account": f"{total} ({online} online)" if total else "none listed",
             "Pumps in the settings": len(self.config.data.get("pumps") or {}),
         }
@@ -1510,6 +1605,9 @@ class JebaoPumpGUI(QMainWindow):
         user = self.secrets.data.get("username")
         pw = self.secrets.data.get("password")
         if not user or not pw:
+            if self.local is not None:  # local mode needs no login: the pumps come from the local cloud
+                await self.refresh_local()
+                return
             logger.warning("No credentials. Please click Cloud Settings.")
             return
 
@@ -1537,9 +1635,16 @@ class JebaoPumpGUI(QMainWindow):
                 logger.error(f"Login failed: {resp.text}")
                 self.cloud_token = None
         except Exception as e:
-            logger.error(f"Cloud API error: {e}")
+            if self.local is not None:
+                logger.info(
+                    f"Local mode: couldn't reach the Jebao cloud for the pump list ({e}); not needed to run the pumps."
+                )
+            else:
+                logger.error(f"Cloud API error: {e}")
         finally:
             self.btn_refresh.setEnabled(True)
+        if self.local is not None:
+            await self.refresh_local(quiet=True)  # the local cloud decides who is online
 
     async def fetch_devices(self, quiet=False):
         """Ask the cloud for the pump list (and which pumps are online). ``quiet`` is for the
@@ -1573,6 +1678,10 @@ class JebaoPumpGUI(QMainWindow):
             return
         self._cloud_check(True, None, took)
         devices = resp.json().get("devices", [])
+        save_pump_list(devices, CONFIG_DIR)  # names and products for local mode (no passcodes)
+        if self.local is not None:  # local mode: online means connected to this computer
+            for d in devices:
+                d["is_online"] = self.local.online(d.get("did"))
         known = {d.get("did") for d in self.cloud_devices}
         if not quiet or {d.get("did") for d in devices} != known:
             self.cloud_devices = devices
@@ -1619,6 +1728,12 @@ class JebaoPumpGUI(QMainWindow):
         backoff = 60
         while True:
             await asyncio.sleep(netwatch.POLL_S)
+            if self.local is not None:  # local mode: who is connected here, not the cloud's list
+                try:
+                    await self.refresh_local(quiet=True)
+                except Exception as e:  # never let the watcher die
+                    logger.debug(f"Local pump check failed: {e}")
+                continue
             if self._relogging:
                 continue
             try:
@@ -1645,6 +1760,14 @@ class JebaoPumpGUI(QMainWindow):
             return
         total = len(self.cloud_devices)
         online = sum(1 for d in self.cloud_devices if d.get("is_online", False))
+        if self.local is not None or self.local_error:
+            if not self.local_mode():
+                btn.setText("Pumps: local cloud not running")
+                btn.setStyleSheet("color: #DC3545; font-weight: bold;")
+            else:
+                btn.setText(f"Pumps: {online}/{total} online (local)" if total else "Pumps: — (local)")
+                btn.setStyleSheet("" if total and online == total else "color: #E67E22; font-weight: bold;")
+            return
         if self.netlog.cloud_ok is False:
             btn.setText("Pumps: cloud unreachable")
             btn.setStyleSheet("color: #DC3545; font-weight: bold;")
@@ -1994,6 +2117,25 @@ class JebaoPumpGUI(QMainWindow):
         return await self.guard.command(did, attrs)
 
     async def _post_control(self, did, attrs):
+        if self.local is not None:  # local mode: never the cloud, which can't reach the pumps then
+            if not self.local.running:
+                logger.error("Local mode: the local pump cloud isn't running, so commands can't be sent.")
+                return False
+            if not self.local.online(did):
+                logger.error(
+                    f"Control command failed: {self.get_device_name(did)} isn't signed in to this computer."
+                )
+                return False
+            try:
+                ok = await self.local.command(did, attrs)
+            except ValueError as e:
+                logger.error(f"Control command failed: {e}")
+                return False
+            if not ok:
+                logger.error(
+                    f"Control command failed: {self.get_device_name(did)} didn't answer (local mode)."
+                )
+            return ok
         if not self.cloud_token:
             logger.error("Not logged in.")
             return False
@@ -2020,6 +2162,8 @@ class JebaoPumpGUI(QMainWindow):
 
     async def _read_pump(self, did):
         """The pump's own latest report ({"attr": {...}, "updated_at": ...}), or None."""
+        if self.local is not None:
+            return await self.local.report(did) if self.local.running else None
         if not self.cloud_token:
             return None
         url = f"https://{DOMAIN}/app/devdata/{did}/latest"
@@ -2034,6 +2178,118 @@ class JebaoPumpGUI(QMainWindow):
             return resp.json()
         except ValueError:
             return None
+
+    # --- Local mode: this computer stands in for the Jebao cloud (local_cloud.py) ---------------
+
+    def local_mode(self):
+        """True while this computer runs the pumps' local cloud."""
+        return self.local is not None and self.local.running
+
+    def start_local_cloud(self):
+        """Start (or stop) the local pump cloud as Settings → Pump connection says for this computer."""
+        settings = local_cloud_settings(self.config)
+        if not settings["enabled"]:
+            if self.local is not None or self.local_error:
+                self.stop_local_cloud()
+                self.local_error = ""
+                logger.info("Local mode off: the pumps are controlled through the Jebao cloud again.")
+            return
+        if self.local_mode() and self.local.host == settings["host"]:
+            return
+        self.stop_local_cloud()
+        cloud = local_cloud.LocalCloud(
+            settings["host"],
+            signin_cache=os.path.join(CONFIG_DIR, SIGNIN_FILE),
+            on_change=self._local_bridge.changed.emit,
+        )
+        cloud.products = self._known_products()
+        error = cloud.start()
+        if error:
+            cloud.stop()
+            self.local_error = error
+            logger.error(
+                f"Local mode: {error}. Check that {settings['host']} is this computer's address on the pumps' "
+                "router, and that no other copy of the app on this computer is running the local cloud."
+            )
+            self._update_pump_count()
+            return
+        self.local, self.local_error = cloud, ""
+        logger.info(
+            f"Local mode on: this computer is the pumps' cloud at {settings['host']} (no internet needed). "
+            "Pumps sign in here within a few minutes."
+        )
+        self._local_changed()
+        if not self._watching:
+            self._watching = True
+            self._start_task(self._watch_pumps)
+
+    def stop_local_cloud(self):
+        if self.local is not None:
+            self.local.stop()
+            self.local = None
+        self._update_pump_count()
+
+    def local_status_text(self):
+        """One line for Settings → Pump connection."""
+        if self.local_mode():
+            n = len(self.local.pumps())
+            return f"Running on this computer: {n} pump{'' if n == 1 else 's'} signed in."
+        if self.local_error:
+            return f"Not running: {self.local_error}"
+        return ""
+
+    def _local_changed(self):
+        """A pump connected, dropped or changed heads: refresh the pump list soon (once)."""
+        if self._local_refresh_pending:
+            return
+        self._local_refresh_pending = True
+        QTimer.singleShot(300, lambda: self._start_task(self._local_refresh_now))
+
+    async def _local_refresh_now(self):
+        self._local_refresh_pending = False
+        await self.refresh_local(quiet=True)
+
+    def _known_products(self):
+        """{did: product key} from the cloud's pump list (saved or current), for the local cloud."""
+        products = {d.get("did"): d.get("product_key") for d in load_pump_list(CONFIG_DIR)}
+        products.update({d.get("did"): d.get("product_key") for d in self.cloud_devices})
+        return {did: pk for did, pk in products.items() if did and pk}
+
+    def _local_devices(self):
+        """The pump list in local mode: the cloud's (current or saved; before there was one, the
+        pumps in the settings) plus any pump connected now, each online if it's connected here."""
+        devices = {d["did"]: dict(d) for d in self.cloud_devices if d.get("did")}
+        if not devices:
+            devices = {d["did"]: dict(d) for d in load_pump_list(CONFIG_DIR)}
+        if (
+            not devices
+        ):  # no list from the cloud yet: the pumps in the Rack (the settings keep long-gone ones)
+            saved = self.config.data.get("rack")
+            dids = rack.placed(rack.normalize(saved)) if saved else []
+            devices = {did: {"did": did} for did in dids or self.config.data.get("pumps") or {}}
+        for p in self.local.pumps():
+            devices.setdefault(p["did"], {"did": p["did"], "product_key": p["product_key"]})
+        for d in devices.values():
+            d["is_online"] = self.local.online(d["did"])
+        return list(devices.values())
+
+    async def refresh_local(self, quiet=False):
+        """Local mode's version of fetch_devices: who is connected, then the guard's check."""
+        if not self.local_mode():
+            return
+        devices = self._local_devices()
+        if not quiet or {d["did"] for d in devices} != {d.get("did") for d in self.cloud_devices}:
+            self.cloud_devices = devices
+            self.refresh_pumps()
+        else:
+            online = {d["did"]: d["is_online"] for d in devices}
+            for d in self.cloud_devices:
+                d["is_online"] = online.get(d.get("did"), False)
+        self.local.products = self._known_products()
+        self._note_online_changes()
+        running = {key: run.source for key, run in self.head_runs.items()}
+        await self.guard.check(self.cloud_devices, running)
+        self.refresh_guard_banner()
 
     # --- Pump guard: no head left running, none running too long ---
 
@@ -2195,7 +2451,7 @@ class JebaoPumpGUI(QMainWindow):
             return own
         for d in self.cloud_devices:
             if d.get("did") == did:
-                return d.get("dev_alias") or d.get("mac")
+                return d.get("dev_alias") or d.get("mac") or did  # local mode may know only the id
         return did
 
     def cloud_name(self, did):
