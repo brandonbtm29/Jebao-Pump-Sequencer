@@ -4,6 +4,15 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [2.17.1] - 2026-12-24
+
+### Fixed
+- **Local mode: the older pumps (firmware 4.1.2) can sign in again after a long time offline.** They were answered in
+  plain text, which they don't take: like the newer ones, they only accept the Jebao cloud's own reply. That went
+  unnoticed because a pump that was cut off briefly reconnects without signing in, but one that had to sign in (the
+  app closed for hours, or a while on the Jebao cloud) kept asking and never came back. The app now fetches the reply
+  once over its own internet and keeps it, for every pump.
+
 ## [2.17.0] - 2026-12-20
 
 ### Added
@@ -455,7 +464,8 @@ The working app before tracked releases.
 - Settings Folder option, so your login and pump settings can live in a synced folder and stay the same on every computer.
 - Double-click launchers for Windows and macOS.
 
-[Unreleased]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.17.0...HEAD
+[Unreleased]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.17.1...HEAD
+[2.17.1]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.17.0...v2.17.1
 [2.17.0]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.16.0...v2.17.0
 [2.16.0]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.3...v2.16.0
 [2.15.3]: https://github.com/brandonbtm29/Jebao-Pump-Sequencer/compare/v2.15.2...v2.15.3
