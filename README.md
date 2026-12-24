@@ -123,8 +123,9 @@ Good to know:
 
 - Local mode is set on one computer only. While the router sends the pumps there, they can't reach the Jebao cloud,
   so no other computer (and not the phone app) can run them.
-- The newer pumps (firmware 4.1.4) need their sign-in reply from the Jebao cloud once. The app fetches it over its own
-  internet the first time each pump signs in, and keeps it in the settings folder (`local_cloud_signin.json`).
+- Each pump needs its sign-in reply from the Jebao cloud once. The app fetches it over its own internet the first time
+  the pump signs in, and keeps it in the settings folder (`local_cloud_signin.json`). A pump that was only cut off
+  briefly reconnects without signing in, so a pump can be online before its reply is saved.
 - A pump that checks for new firmware is told there is none, so local mode never updates a pump.
 - To go back to the cloud, untick Local mode and remove the two DNS entries from the router.
 

@@ -7,11 +7,13 @@ that runs this, the pumps sign in here instead, and the app controls them throug
 What the pumps do (checked on the lab's pumps, 2026-12-20):
 
 - **Sign-in lookup:** each pump asks ``GET /dev/<product_key>/device?did=<64 hex>`` on port 80
-  for the address of its MQTT server. The older firmware (GAgent 4.1.2) takes a plain-text
-  answer (``host=…&port=…``). The newer firmware (4.1.4, adds ``lan_prot_ver`` to the query)
-  only takes the real cloud's reply, which is encrypted. That reply is never decrypted or made
-  here: it is fetched once from the real cloud (this computer's own internet) and replayed as is.
-  It names ``usm2m.gizwits.com``, which the router sends here.
+  for the address of its MQTT server (the newer firmware, GAgent 4.1.4, adds ``lan_prot_ver``;
+  the older one is 4.1.2). Both only take the real cloud's reply, which is encrypted. That reply
+  is never decrypted or made here: it is fetched once from the real cloud (this computer's own
+  internet) and replayed as is. It names ``usm2m.gizwits.com``, which the router sends here.
+  An older pump answered in plain text (``host=…&port=…``, all it got until 2.17.1) keeps asking
+  and never connects. A pump that was only cut off briefly skips this step and goes straight back
+  to the MQTT server it used last, which hid that until 2026-12-21.
 - **MQTT:** the pumps connect (MQTT 3.1, client id = their device id), subscribe to
   ``app2dev/<did>/#`` and push their status (cmd 0x91) to ``dev2app/<did>``. A command is the
   same binary frame as on the local network (cmd 0x93: sequence number, action 01, which
@@ -43,7 +45,7 @@ MAGIC = b"\x00\x00\x00\x03"
 CLIENT = "jebaoseq"  # the subtopic this app publishes on (app2dev/<did>/<CLIENT>)
 REAL_API = "http://usapi.gizwits.com"
 HTTP_PORT, MQTT_PORT = 80, 1883
-# A newer pump that asks for its sign-in again this soon after a replay, without connecting to
+# A pump that asks for its sign-in again this soon after a replay, without connecting to
 # MQTT, didn't take the saved reply: fetch a fresh one (at most every REFETCH_MIN_S per pump).
 RETRY_STALE_S = 45
 REFETCH_MIN_S = 600
@@ -185,7 +187,7 @@ async def _read_packet(reader):
 
 
 def fetch_real_signin(path: str, timeout: float = 10.0):
-    """The real cloud's (encrypted) answer to a newer pump's sign-in lookup, or None. Uses this
+    """The real cloud's (encrypted) answer to a pump's sign-in lookup, or None. Uses this
     computer's own internet; refuses if usapi.gizwits.com resolves to the pumps' network (the
     router's redirect), which would only ask ourselves."""
     import requests  # the app's own dependency; imported here so the module loads without it
@@ -553,10 +555,14 @@ class LocalCloud:
                 self._unknown_paths.add(path)
                 log.info(f"Local mode: a pump ({ip}) asked for {method} {path}, which isn't handled.")
             return "404 Not Found", b""
-        if "lan_prot_ver" not in q:  # older firmware: a plain answer
-            return "200 OK", f"host={self.host}&port={self.mqtt_port}&server_ts={int(self.clock())}".encode()
         body = await self._replay(q.get("did", ""), full, ip)
-        return ("200 OK", body.encode()) if body else ("503 Service Unavailable", b"")
+        if body:
+            return "200 OK", body.encode()
+        if "lan_prot_ver" not in q:
+            # Older firmware and no real reply to be had: what it always got here before 2.17.1. It
+            # doesn't sign in with this, but it keeps asking, and gets the real reply once there is one.
+            return "200 OK", f"host={self.host}&port={self.mqtt_port}&server_ts={int(self.clock())}".encode()
+        return "503 Service Unavailable", b""
 
     async def _replay(self, did_hex, full, ip):
         now = time.monotonic()
@@ -578,10 +584,10 @@ class LocalCloud:
             if fresh:
                 self.cache.put(did_hex, fresh, full)
                 saved = fresh
-                log.info(f"Local mode: fetched a newer pump's sign-in reply from the Jebao cloud ({ip}).")
+                log.info(f"Local mode: fetched a pump's sign-in reply from the Jebao cloud ({ip}).")
             elif saved is None:
                 log.warning(
-                    f"Local mode: a newer pump ({ip}) needs its sign-in reply from the Jebao cloud once, "
+                    f"Local mode: a pump ({ip}) needs its sign-in reply from the Jebao cloud once, "
                     "and this computer couldn't get it. It will keep asking."
                 )
         if saved:

@@ -174,23 +174,35 @@ def test_heads_from_attrs():
 # --- sign-in lookup ---
 
 
-def test_older_pump_gets_a_plain_answer(cloud):
-    status, body = http_get(cloud.http_port, f"/dev/{OLD}/device?did={HEX}")
+# What each firmware sends: 4.1.2 only its id, 4.1.4 also lan_prot_ver.
+LOOKUPS = {
+    "older": f"/dev/{OLD}/device?did={HEX}",
+    "newer": f"/dev/{NEW}/device?did={HEX}&lan_prot_ver=4.1.4&pp=01",
+}
+both_firmwares = pytest.mark.parametrize("path", LOOKUPS.values(), ids=LOOKUPS.keys())
+
+
+def test_older_pump_gets_a_plain_answer_only_without_a_real_reply(cloud):
+    status, body = http_get(cloud.http_port, LOOKUPS["older"])  # nothing saved, no fetching allowed
     assert status.endswith("200 OK")
     q = dict(kv.split("=") for kv in body.split("&"))
     assert q["host"] == "192.168.8.10" and q["port"] == str(cloud.mqtt_port) and int(q["server_ts"]) > 0
     assert http_get(cloud.http_port, "/app/login")[0].endswith("404 Not Found")
 
 
-def test_newer_pump_gets_the_saved_reply_replayed(cloud):
+@both_firmwares
+def test_pump_gets_the_saved_reply_replayed(cloud, path):
     cloud.cache.put(HEX, "deadbeef01", "/x")
-    status, body = http_get(cloud.http_port, f"/dev/{NEW}/device?did={HEX}&lan_prot_ver=4.1.4&pp=01")
+    status, body = http_get(cloud.http_port, path)
     assert status.endswith("200 OK") and body == "deadbeef01"
 
 
-def test_newer_pump_without_a_saved_reply(cloud, tmp_path):
-    path = f"/dev/{NEW}/device?did={HEX}&lan_prot_ver=4.1.4"
-    assert http_get(cloud.http_port, path)[0].endswith("503 Service Unavailable")  # no fetching allowed
+def test_newer_pump_is_refused_without_a_real_reply(cloud):
+    assert http_get(cloud.http_port, LOOKUPS["newer"])[0].endswith("503 Service Unavailable")
+
+
+@both_firmwares
+def test_pump_without_a_saved_reply_gets_it_fetched(cloud, tmp_path, path):
     asked = []
     cloud.fetch_signin = lambda p: asked.append(p) or "c0ffee"
     status, body = http_get(cloud.http_port, path)
@@ -201,11 +213,11 @@ def test_newer_pump_without_a_saved_reply(cloud, tmp_path):
     assert http_get(cloud.http_port, path)[1] == "c0ffee" and asked == [path]
 
 
-def test_a_reply_the_pump_didnt_take_is_fetched_again(cloud):
+@both_firmwares
+def test_a_reply_the_pump_didnt_take_is_fetched_again(cloud, path):
     cloud.cache.put(HEX, "0ld0", "/x")
     asked = []
     cloud.fetch_signin = lambda p: asked.append(p) or "f7e5"
-    path = f"/dev/{NEW}/device?did={HEX}&lan_prot_ver=4.1.4"
     assert http_get(cloud.http_port, path)[1] == "0ld0" and not asked  # replayed first
     assert http_get(cloud.http_port, path)[1] == "f7e5" and len(asked) == 1  # asked again, no MQTT: refetch
 

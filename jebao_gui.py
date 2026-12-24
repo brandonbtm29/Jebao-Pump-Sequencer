@@ -239,7 +239,7 @@ DOMAIN = "usapi.gizwits.com"
 # Local mode (local_cloud.py): this computer stands in for the Jebao cloud on the pumps' router, whose
 # DNS sends usapi.gizwits.com and usm2m.gizwits.com here. Set per computer (Settings → Pump connection).
 LOCAL_CLOUD_HOST = "192.168.8.10"
-SIGNIN_FILE = "local_cloud_signin.json"  # the newer pumps' saved sign-in replies (settings folder)
+SIGNIN_FILE = "local_cloud_signin.json"  # the pumps' saved sign-in replies (settings folder)
 PUMP_LIST_FILE = "pump_list.json"  # the last pump list the cloud gave (settings folder), for local mode
 _PUMP_LIST_KEYS = ("did", "dev_alias", "product_key", "product_name", "mac", "remark")
 # Seconds to wait for the cloud before giving up on a request, so a stalled
